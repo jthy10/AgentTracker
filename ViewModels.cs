@@ -99,6 +99,7 @@ public sealed class PromptVm(string id) : Vm
         {
             RunState.Working => v.Eta is { } e ? Rough(e) : "No plan yet",
             RunState.NeedsYou => "Waiting for you",
+            RunState.Limited => v.Status ?? "Limit reached",
             RunState.Stopped => "Unfinished",
             _ => "Done"
         };
@@ -110,7 +111,7 @@ public sealed class PromptVm(string id) : Vm
         Detail = $"Started {start}. {Count(v.Used.Input)} in, {Count(v.Used.Output)} out, {Count(v.Used.Cached)} cached"
             + (context > 0 ? $", {Count(context)} in context" : "");
         Brief = (v.State is RunState.Done || v.Percent is null ? "" : $"{Percent}, ") + $"{Worked} worked, {Tokens} tokens";
-        Set(ref _isOpen, _userOpen ?? v.State is RunState.Working or RunState.NeedsYou, nameof(IsOpen));
+        Set(ref _isOpen, _userOpen ?? v.State is RunState.Working or RunState.NeedsYou or RunState.Limited, nameof(IsOpen));
         Sync(Steps, v.Steps, (a, b) => a.Text == b.Text, b => new StepVm(b.Text), (a, b) => a.Update(b));
     }
 }
@@ -173,12 +174,14 @@ public sealed class LimitVm(string label) : Vm
 
 public sealed class MainVm : Vm
 {
-    private string _summary = "Reading your chats…", _empty = "", _today = "", _limitNote = ""; private bool _canSignIn;
+    private string _summary = "Reading your chats…", _empty = "", _today = "", _limitNote = "", _resumeNote = ""; private bool _canSignIn, _autoResume;
     public string Summary { get => _summary; set => Set(ref _summary, value); }
     public string Empty { get => _empty; set => Set(ref _empty, value); }
     public string Today { get => _today; set => Set(ref _today, value); }
     public string LimitNote { get => _limitNote; set => Set(ref _limitNote, value); }
     public bool CanSignIn { get => _canSignIn; set => Set(ref _canSignIn, value); }
+    public string ResumeNote { get => _resumeNote; set => Set(ref _resumeNote, value); }
+    public bool AutoResume { get => _autoResume; set => Set(ref _autoResume, value); }
     public ObservableCollection<LimitVm> Limits { get; } = [];
     public ObservableCollection<ChatVm> Chats { get; } = [];
 
@@ -205,12 +208,13 @@ public sealed class MainVm : Vm
         string last = "";
         foreach (var c in Chats)
         {
-            var s = c.State switch { RunState.Working => "Working now", RunState.NeedsYou => "Needs you", _ => "Recent" };
+            var s = c.State switch { RunState.Working => "Working now", RunState.NeedsYou => "Needs you", RunState.Limited => "Stopped by a usage limit", _ => "Recent" };
             c.Section = s == last ? "" : s;
             last = s;
         }
-        int working = data.Count(c => c.State == RunState.Working), needs = data.Count(c => c.State == RunState.NeedsYou);
-        Summary = (working == 0 ? "Nothing running" : $"{working} working") + (needs == 0 ? "" : $", {needs} waiting for you");
+        int working = data.Count(c => c.State == RunState.Working), needs = data.Count(c => c.State == RunState.NeedsYou),
+            limited = data.Count(c => c.State == RunState.Limited);
+        Summary = (working == 0 ? "Nothing running" : $"{working} working") + (needs == 0 ? "" : $", {needs} waiting for you") + (limited == 0 ? "" : $", {limited} at limit");
         Empty = data.Count == 0 ? "No Claude Code chats in the last two days. Start one and it shows up here." : "";
     }
 }

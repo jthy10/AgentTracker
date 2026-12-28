@@ -17,6 +17,8 @@ public partial class MainWindow : Window
     private readonly string? _shot;
     private readonly bool _shotEarlier, _demo;
     private readonly Limits _limits = new();
+    private readonly AutoResume _resume = new(Path.Combine(AppContext.BaseDirectory, "resume.json"));
+    private volatile IReadOnlyList<LimitStop> _stops = [];
 
     public MainWindow() : this(null, []) { }
 
@@ -26,6 +28,8 @@ public partial class MainWindow : Window
         _shot = shot;
         (_shotEarlier, _demo) = (options.Contains("--earlier"), options.Contains("--demo"));
         DataContext = _vm;
+        _vm.AutoResume = _resume.Enabled;
+        _vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(MainVm.AutoResume) && !_demo) { _resume.Enabled = _vm.AutoResume; _vm.ResumeNote = ""; } };
         _vm.Update(new LimitsView(LimitState.Checking, null, []));
         if (_shot is null) Restore();
         else { ShowActivated = false; ShowInTaskbar = false; WindowStartupLocation = WindowStartupLocation.Manual; Left = -4000; Height = 2600; }
@@ -39,12 +43,17 @@ public partial class MainWindow : Window
 
     private async Task Follow()
     {
-        var tracker = new Tracker();
+        var tracker = new Tracker(_resume);
         try
         {
             while (true)
             {
-                try { _vm.Update(await Task.Run(tracker.Poll, _stop.Token)); }
+                try
+                {
+                    var seen = await Task.Run(tracker.Poll, _stop.Token);
+                    _stops = seen.Stops;
+                    _vm.Update(seen);
+                }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 { _vm.Summary = "Can't read the chats right now, retrying"; }
                 if (_shot != null) { await Shoot(); return; }
@@ -60,7 +69,19 @@ public partial class MainWindow : Window
         {
             while (true)
             {
-                _vm.Update(await Task.Run(() => _limits.Refresh(_stop.Token), _stop.Token));
+                var limits = await Task.Run(() => _limits.Refresh(_stop.Token), _stop.Token);
+                _vm.Update(limits);
+                if (_shot is null && _resume.Due(_stops, DateTime.UtcNow) is { } due)
+                {
+                    if (AutoResume.HasRoom(limits, due))
+                    {
+                        await Task.Run(() => _resume.Resume(due, _stop.Token), _stop.Token);
+                        await Task.Delay(15000, _stop.Token);   // one at a time, so several chats don't all start at once
+                    }
+                    else if (limits.State == LimitState.SignInNeeded) _vm.ResumeNote = "Sign in above so your chats can continue.";
+                    else if (!(limits.AsOf > due.ResetsAt)) { _limits.AskSoon(); await Task.Delay(25000, _stop.Token); }
+                }
+                if (_resume.Problem is { } problem) _vm.ResumeNote = problem;
                 await Task.Delay(5000, _stop.Token);
             }
         }

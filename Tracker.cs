@@ -4,17 +4,17 @@ using System.Text.Json;
 
 namespace AgentTracker;
 
-public enum RunState { Working, NeedsYou, Stopped, Done }
+public enum RunState { Working, NeedsYou, Limited, Stopped, Done }
 
 public sealed record StepView(string Text, StepStatus Status, TimeSpan? Worked, Tokens Used, double Fill);
 public sealed record PromptView(string Id, string Text, RunState State, double? Percent, TimeSpan? Eta,
-    TimeSpan Worked, Tokens Used, DateTime Start, string? Activity, IReadOnlyList<StepView> Steps);
+    TimeSpan Worked, Tokens Used, DateTime Start, string? Activity, IReadOnlyList<StepView> Steps, string? Status = null);
 public sealed record ChatView(string Id, string Title, string Project, string? Model, long Context, RunState State,
     DateTime LastActivity, IReadOnlyList<PromptView> Prompts);
-public sealed record Snapshot(IReadOnlyList<ChatView> Chats, Tokens Today);
+public sealed record Snapshot(IReadOnlyList<ChatView> Chats, Tokens Today, IReadOnlyList<LimitStop> Stops);
 
 /// <summary>Finds recent Claude Code chats on this computer and works out how far along each one is.</summary>
-public sealed class Tracker
+public sealed class Tracker(AutoResume? resume = null)
 {
     private const int MaxChats = 20, MaxPrompts = 12;
     private static readonly TimeSpan Window = TimeSpan.FromHours(48);
@@ -46,7 +46,7 @@ public sealed class Tracker
         var typical = TypicalStep(_open.Values);
         List<ChatView> chats = [.. _open.Values.Where(t => t.Prompts.Count > 0)
             .Select(t => View(t, live.GetValueOrDefault(t.SessionId), typical))
-            .OrderBy(c => c.State switch { RunState.Working => 0, RunState.NeedsYou => 1, _ => 2 })
+            .OrderBy(c => c.State switch { RunState.Working => 0, RunState.NeedsYou => 1, RunState.Limited => 2, _ => 3 })
             .ThenByDescending(c => c.Prompts[0].State == RunState.Working ? c.Prompts[0].Start : c.LastActivity)
             .Take(MaxChats)];
 
@@ -54,7 +54,8 @@ public sealed class Tracker
         var midnight = DateTime.Today.ToUniversalTime();
         var today = _open.Values.SelectMany(t => t.Calls).Where(c => c.At >= midnight).DistinctBy(c => c.Id)
             .Aggregate(default(Tokens), (sum, c) => sum + c.Used);
-        return new(chats, today);
+        var stops = _open.Values.Where(t => t.Prompts.Count > 0).Select(t => Stop(t, live.GetValueOrDefault(t.SessionId))).OfType<LimitStop>().ToList();
+        return new(chats, today, stops);
     }
 
     private void Discover(Dictionary<string, Live> live)
@@ -68,7 +69,7 @@ public sealed class Tracker
                 var id = Path.GetFileNameWithoutExtension(f.Name);
                 if (f.LastWriteTimeUtc > cutoff || live.GetValueOrDefault(id)?.Status == "busy")
                     _open.TryAdd(f.FullName, new Transcript(f.FullName));
-                else _open.Remove(f.FullName);
+                else if (_open.GetValueOrDefault(f.FullName)?.Limit is null) _open.Remove(f.FullName);
             }
         foreach (var gone in _open.Keys.Where(p => !File.Exists(p)).ToList()) _open.Remove(gone);
     }
@@ -108,7 +109,13 @@ public sealed class Tracker
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { return true; }
     }
 
-    private static ChatView View(Transcript t, Live? live, TimeSpan typical)
+    private static LimitStop? Stop(Transcript t, Live? live) => t.Limit is not { } l || (t.Home ?? t.Cwd) is not { } cwd ? null
+        : new(t.SessionId, live?.Name ?? t.Title ?? t.Prompts[^1].Text, cwd, t.Model,
+            // Unattended work never gets more freedom than "auto", even if the chat had it.
+            t.Mode switch { "acceptEdits" or "auto" or "plan" or "dontAsk" => t.Mode, "bypassPermissions" => "auto", _ => "manual" },
+            l.At, l.ResetsAt);
+
+    private ChatView View(Transcript t, Live? live, TimeSpan typical)
     {
         var now = DateTime.UtcNow;
         var views = new List<PromptView>();
@@ -121,6 +128,7 @@ public sealed class Tracker
 
             var state =
                 latest && t.TurnOpen ? (t.AskingUser || live?.Status is not (null or "busy" or "idle") ? RunState.NeedsYou : RunState.Working)
+                : latest && t.Limit != null ? RunState.Limited
                 : latest && p.Blocked ? RunState.NeedsYou
                 : p.Interrupted || unfinished ? RunState.Stopped
                 : RunState.Done;
@@ -135,7 +143,8 @@ public sealed class Tracker
                 p.Steps.Count > 0 ? est.Percent : state == RunState.Done ? 100 : null,
                 state == RunState.Working && p.Steps.Count > 0 ? est.Remaining : null,
                 t.Worked(p.Start, end), t.Used(p.Start, end), p.Start.ToLocalTime(),
-                state is RunState.Working or RunState.NeedsYou && latest ? t.Activity : null, steps));
+                state is RunState.Working or RunState.NeedsYou && latest ? t.Activity : null, steps,
+                state == RunState.Limited && Stop(t, live) is { } stop ? resume?.Describe(stop) ?? "Limit reached" : null));
         }
         var project = Path.GetFileName((t.Cwd ?? "").TrimEnd('\\', '/'));
         if (project.StartsWith("scratch-")) project = "No project";

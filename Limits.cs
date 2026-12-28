@@ -46,12 +46,12 @@ public sealed class Limits
     private async Task<LimitState> Ask(CancellationToken stop)
     {
         Problem = null;
-        if (FindClaude() is not { } exe) { Problem = "claude.exe not found"; return LimitState.Unavailable; }
+        if (ClaudeCli.Find() is not { } exe) { Problem = "claude.exe not found"; return LimitState.Unavailable; }
         try
         {
             var asked = DateTime.UtcNow;
             // /usage is answered by the program itself and spends no tokens.
-            using var report = JsonDocument.Parse(await Run(exe, stop,
+            using var report = JsonDocument.Parse(await Ask(exe, stop,
                 "-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config"));
             var text = report.RootElement.GetProperty("result").GetString() ?? "";
             if (ReadCache()?.AsOf >= asked) return LimitState.Ok;
@@ -60,12 +60,12 @@ public sealed class Limits
             var lines = Regex.Matches(text, @"^\W*(?<l>[^:\n]+):\s*(?<p>\d+(\.\d+)?)% used(?:.*?resets (?<r>[^(\n]+?)\s*(?:\((?<z>[^)\n]+)\))?\s*$)?", RegexOptions.Multiline)
                 .Select(m => new LimitView(Label(m.Groups["l"].Value.Trim()),
                     double.Parse(m.Groups["p"].Value, System.Globalization.CultureInfo.InvariantCulture),
-                    ResetTime(m.Groups["r"].Value, m.Groups["z"].Value))).ToList();
+                    ResetTime(m.Groups["r"].Value, m.Groups["z"].Value, DateTime.UtcNow))).ToList();
             if (lines.Count > 0) { _printed = new(LimitState.Ok, DateTime.UtcNow, lines); return LimitState.Ok; }
 
             // Signed out, the report still succeeds but leaves the limits out.
             Problem = $"no limits in the report from {exe}";
-            using var auth = JsonDocument.Parse(await Run(exe, stop, "auth", "status"));
+            using var auth = JsonDocument.Parse(await Ask(exe, stop, "auth", "status"));
             return auth.RootElement.TryGetProperty("loggedIn", out var on) && on.ValueKind == JsonValueKind.False
                 ? LimitState.SignInNeeded : LimitState.Unavailable;
         }
@@ -78,6 +78,9 @@ public sealed class Limits
         }
     }
 
+    private static async Task<string> Ask(string exe, CancellationToken stop, params string[] args) =>
+        (await ClaudeCli.Run(exe, Path.GetTempPath(), stop, args)).Output;
+
     private static string Label(string printed) => printed switch
     {
         "Current session" => "5-hour limit",
@@ -85,43 +88,24 @@ public sealed class Limits
         _ => printed.Replace("Current week", "Weekly")
     };
 
-    /// <summary>Reads "Dec 28, 5:40am" in the named time zone; null when it is written some other way.</summary>
-    private static DateTime? ResetTime(string text, string zone)
+    /// <summary>
+    /// Reads "Dec 28, 5:40am" or "5:40am" in the named time zone, as the first such time after the given moment.
+    /// Null when it is written some other way.
+    /// </summary>
+    public static DateTime? ResetTime(string text, string zone, DateTime after)
     {
-        string[] formats = ["MMM d, h:mmtt", "MMM d, htt", "h:mmtt", "htt"];
-        if (!DateTime.TryParseExact(text.Trim(), formats, System.Globalization.CultureInfo.InvariantCulture,
-                System.Globalization.DateTimeStyles.None, out var at)) return null;
+        string[] dated = ["MMM d, h:mmtt", "MMM d, htt"], timeOnly = ["h:mmtt", "htt"];
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
         if (!TimeZoneInfo.TryFindSystemTimeZoneById(zone, out var tz)) tz = TimeZoneInfo.Local;
-        try
-        {
-            var utc = TimeZoneInfo.ConvertTimeToUtc(at, tz);
-            // The year is never printed, and the date is left out when it is close.
-            if (utc < DateTime.UtcNow.AddDays(-30)) utc = utc.AddYears(1);
-            else if (utc < DateTime.UtcNow && !text.Contains(',')) utc = utc.AddDays(1);
-            return utc;
-        }
+        var from = TimeZoneInfo.ConvertTimeFromUtc(after, tz);
+        DateTime at;
+        if (DateTime.TryParseExact($"{from.Year} {text.Trim()}", [.. dated.Select(f => "yyyy " + f)], inv, default, out at))
+        { if (at < from.AddDays(-30)) at = at.AddYears(1); }   // the year is never printed
+        else if (DateTime.TryParseExact(text.Trim(), timeOnly, inv, default, out at))
+        { at = from.Date + at.TimeOfDay; if (at < from) at = at.AddDays(1); }
+        else return null;
+        try { return TimeZoneInfo.ConvertTimeToUtc(at, tz); }
         catch (ArgumentException) { return null; }   // a time skipped by daylight saving
-    }
-
-    private static async Task<string> Run(string exe, CancellationToken stop, params string[] args)
-    {
-        using var p = Process.Start(new ProcessStartInfo(exe, args)
-        {
-            CreateNoWindow = true, UseShellExecute = false, WorkingDirectory = Path.GetTempPath(),
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
-        })!;
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        limit.CancelAfter(TimeSpan.FromSeconds(45));
-        try
-        {
-            p.StandardInput.Close();
-            var errors = p.StandardError.ReadToEndAsync(limit.Token);
-            var text = await p.StandardOutput.ReadToEndAsync(limit.Token);
-            await errors;
-            await p.WaitForExitAsync(limit.Token);
-            return text;
-        }
-        finally { if (!p.HasExited) p.Kill(true); }
     }
 
     private static LimitsView? ReadCache()
@@ -151,26 +135,8 @@ public sealed class Limits
     /// <summary>Opens the official sign-in in its own window; the person completes it there.</summary>
     public static bool OpenSignIn()
     {
-        if (FindClaude() is not { } exe) return false;
+        if (ClaudeCli.Find() is not { } exe) return false;
         try { Process.Start(new ProcessStartInfo(exe, "auth login") { UseShellExecute = true })?.Dispose(); return true; }
         catch (System.ComponentModel.Win32Exception) { return false; }
-    }
-
-    private static string? FindClaude()
-    {
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        var installed = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries)
-            .Append(Path.Combine(home, ".local", "bin")).Select(d => Path.Combine(d.Trim('"'), "claude.exe")).FirstOrDefault(File.Exists);
-        if (installed != null) return installed;
-
-        // Otherwise use the newest copy that the Claude desktop app keeps for itself.
-        var opts = new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 2, IgnoreInaccessible = true };
-        return new[] { Path.Combine(roaming, "Claude", "claude-code") }
-            .Concat(Directory.Exists(Path.Combine(local, "Claude-Data"))
-                ? Directory.EnumerateDirectories(Path.Combine(local, "Claude-Data")).Select(d => Path.Combine(d, "claude-code")) : [])
-            .Where(Directory.Exists).SelectMany(d => Directory.EnumerateFiles(d, "claude.exe", opts))
-            .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
     }
 }

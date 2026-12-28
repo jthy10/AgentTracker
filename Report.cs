@@ -10,11 +10,12 @@ public static class Report
         var sb = new StringBuilder();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var tracker = new Tracker();
-        var (chats, today) = tracker.Poll();
+        var (chats, today, stops) = tracker.Poll();
         sb.AppendLine($"first read: {clock.ElapsedMilliseconds} ms");
         clock.Restart(); tracker.Poll();
         sb.AppendLine($"next read: {clock.ElapsedMilliseconds} ms");
         sb.AppendLine($"today: {today}");
+        foreach (var s in stops) sb.AppendLine($"stopped by limit: {s}");
         var limits = new Limits();
         var l = Task.Run(() => limits.Refresh(default)).Result;
         sb.AppendLine($"limits: {l.State}, as of {l.AsOf:g}, {string.Join(", ", l.Windows)} {limits.Problem}");

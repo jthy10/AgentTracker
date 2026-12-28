@@ -180,6 +180,7 @@
         </DataTrigger>
         <DataTrigger Binding="{Binding State}" Value="Done"><Setter TargetName="eta" Property="Foreground" Value="{StaticResource Done}"/><Setter TargetName="briefState" Property="Foreground" Value="{StaticResource Done}"/></DataTrigger>
         <DataTrigger Binding="{Binding State}" Value="NeedsYou"><Setter TargetName="eta" Property="Foreground" Value="{StaticResource NeedsYou}"/><Setter TargetName="briefState" Property="Foreground" Value="{StaticResource NeedsYou}"/></DataTrigger>
+        <DataTrigger Binding="{Binding State}" Value="Limited"><Setter TargetName="eta" Property="Foreground" Value="{StaticResource NeedsYou}"/><Setter TargetName="briefState" Property="Foreground" Value="{StaticResource NeedsYou}"/></DataTrigger>
         <DataTrigger Binding="{Binding State}" Value="Stopped"><Setter TargetName="eta" Property="Foreground" Value="{StaticResource TextMuted}"/></DataTrigger>
       </DataTemplate.Triggers>
     </DataTemplate>
@@ -216,6 +217,7 @@
           <Setter TargetName="chev" Property="Text" Value="&#xE70D;"/>
         </DataTrigger>
         <DataTrigger Binding="{Binding State}" Value="Done"><Setter TargetName="light" Property="Fill" Value="{StaticResource Done}"/></DataTrigger>
+        <DataTrigger Binding="{Binding State}" Value="Limited"><Setter TargetName="light" Property="Fill" Value="{StaticResource NeedsYou}"/></DataTrigger>
         <DataTrigger Binding="{Binding State}" Value="NeedsYou"><Setter TargetName="light" Property="Fill" Value="{StaticResource NeedsYou}"/></DataTrigger>
         <DataTrigger Binding="{Binding State}" Value="Working">
           <Setter TargetName="light" Property="Fill" Value="{StaticResource Working}"/>
@@ -296,6 +298,34 @@
         <TextBlock Text="{Binding LimitNote}" Style="{StaticResource Muted}" TextWrapping="Wrap" VerticalAlignment="Center"/>
       </DockPanel>
       <TextBlock Text="{Binding Today}" Style="{StaticResource Muted}" ToolTip="All chats on this PC since midnight, subagents included"/>
+      <ToggleButton x:Name="ResumeSwitch" IsChecked="{Binding AutoResume}" Style="{StaticResource Flat}" Padding="8,4" Margin="-9,4,0,0" HorizontalAlignment="Left"
+                    AutomationProperties.Name="Continue chats when limits reset"
+                    ToolTip="Chats cut off by a usage limit continue in the background about three minutes after it resets. Keep this app open.">
+        <StackPanel Orientation="Horizontal">
+          <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0">
+            <TextBlock.Style>
+              <Style TargetType="TextBlock">
+                <Setter Property="Text" Value="&#xE739;"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding AutoResume}" Value="True">
+                    <Setter Property="Text" Value="&#xE73A;"/>
+                    <Setter Property="Foreground" Value="{StaticResource Working}"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </TextBlock.Style>
+          </TextBlock>
+          <TextBlock Text="Continue chats when limits reset" FontSize="12"/>
+        </StackPanel>
+      </ToggleButton>
+      <TextBlock Text="{Binding ResumeNote}" TextWrapping="Wrap" Margin="0,2,0,0">
+        <TextBlock.Style>
+          <Style TargetType="TextBlock" BasedOn="{StaticResource Muted}">
+            <Setter Property="Foreground" Value="{StaticResource NeedsYou}"/>
+            <Style.Triggers><DataTrigger Binding="{Binding ResumeNote}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+          </Style>
+        </TextBlock.Style>
+      </TextBlock>
     </StackPanel>
     <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="14,0,6,6">
       <StackPanel x:Name="List" Background="{StaticResource Bg}">

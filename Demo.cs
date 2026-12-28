@@ -46,7 +46,7 @@ public static class Demo
                     new("4a", "Fix the login test that fails about one time in ten", RunState.Stopped, 66, null, S(312), new(52_000, 14_000, 1_100_000), now.AddHours(-3), null,
                         [Done("Reproduce the failure", 188, 40), Done("Wait for the session to load", 124, 26), Next("Run it 200 times")])
                 ])
-            ], new(251_000, 77_900, 5_690_000));
+            ], new(251_000, 77_900, 5_690_000), []);
         }
     }
 }

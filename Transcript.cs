@@ -51,6 +51,13 @@ public sealed class Transcript(string path)
     // Stretches of time in which the agent was working. A null end is a turn still in flight.
     private readonly List<(DateTime Start, DateTime? End)> _turns = [];
     private List<Step> _carried = [];   // the plan from the previous prompt, in case the next one keeps using it
+    /// <summary>When a usage limit cut the chat off, and when it said the limit resets. Null once the chat moves on.</summary>
+    public (DateTime At, DateTime ResetsAt)? Limit { get; private set; }
+    /// <summary>The permission mode the person last used here.</summary>
+    public string? Mode { get; private set; }
+    /// <summary>The folder Claude Code filed this chat under, which is where it can be resumed from.</summary>
+    public string? Home { get; private set; }
+
     private readonly JsonlTail _tail = new(path);
     private readonly Dictionary<string, JsonlTail> _subagents = [];
     private readonly Dictionary<string, (DateTime At, Tokens Used)> _calls = [];
@@ -84,7 +91,7 @@ public sealed class Transcript(string path)
     {
         Prompts.Clear(); _turns.Clear(); _calls.Clear(); _subagents.Clear(); _carried = [];
         _nextSubagentScan = default;
-        Title = Activity = Model = Cwd = null; Context = 0; AskingUser = false; LastActivity = default;
+        Title = Activity = Model = Cwd = Mode = Home = null; Limit = null; Context = 0; AskingUser = false; LastActivity = default;
     }
 
     private void CountTokens(JsonElement o)
@@ -128,12 +135,29 @@ public sealed class Transcript(string path)
         LastActivity = ts;
         Cwd ??= Str(o, "cwd");   // where the chat started; the agent may move around later
 
+        if (Home is null && Str(o, "cwd") is { } dir
+            && Regex.Replace(dir, "[^A-Za-z0-9]", "-").Equals(new FileInfo(Path).Directory!.Name, StringComparison.OrdinalIgnoreCase)) Home = dir;
+        if (Str(o, "permissionMode") is { } mode) Mode = mode;
+
+        if (type == "assistant" && Flag(o, "isApiErrorMessage")) { ApiError(o, ts); return; }
         if (type == "system") { if (Str(o, "subtype") == "stop_hook_summary") EndTurn(ts); }
         else if (o.TryGetProperty("message", out var m) && m.TryGetProperty("content", out var c))
         {
             if (type == "user") UserRow(o, c, ts);
             else AssistantRow(m, c, ts);
         }
+    }
+
+    private void ApiError(JsonElement o, DateTime ts)
+    {
+        EndTurn(ts);
+        var text = o.TryGetProperty("message", out var m) && m.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.Array
+            ? string.Concat(c.EnumerateArray().Select(b => Str(b, "text"))) : "";
+        // Only limits that come back by themselves; spending caps and credits need the person.
+        if (Str(o, "error") != "rate_limit" || !Regex.IsMatch(text, @"hit your (5-hour|session|weekly|usage|[A-Za-z]+ weekly)? ?limit", RegexOptions.IgnoreCase)) return;
+        var r = Regex.Match(text, @"resets (?:at )?(?<r>[^(\n]+?)\s*\((?<z>[^)\n]+)\)");
+        // With no time given, five hours is the longest a session limit can last.
+        Limit = (ts, (r.Success ? Limits.ResetTime(r.Groups["r"].Value, r.Groups["z"].Value, ts) : null) ?? ts.AddHours(5));
     }
 
     private void UserRow(JsonElement o, JsonElement content, DateTime ts)
@@ -175,11 +199,13 @@ public sealed class Transcript(string path)
         // Anything else that wakes the agent (a finished background task, another session)
         // is more work on the prompt already in hand.
         if (!TurnOpen) _turns.Add((ts, null));
+        Limit = null;
         Activity = null;
     }
 
     private void AssistantRow(JsonElement m, JsonElement content, DateTime ts)
     {
+        Limit = null;
         if (!TurnOpen)
         {
             // One reply is written as several rows, so a turn may go on right after its "end".
