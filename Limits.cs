@@ -56,10 +56,11 @@ public sealed class Limits
             var text = report.RootElement.GetProperty("result").GetString() ?? "";
             if (ReadCache()?.AsOf >= asked) return LimitState.Ok;
 
-            // Fallback for versions that print the limits without updating the cached copy.
-            var lines = Regex.Matches(text, @"^\W*(?<l>[^:\n]+):\s*(?<p>\d+(\.\d+)?)% used", RegexOptions.Multiline)
-                .Select(m => new LimitView(m.Groups["l"].Value.Trim(),
-                    double.Parse(m.Groups["p"].Value, System.Globalization.CultureInfo.InvariantCulture), null)).ToList();
+            // Some versions only print the limits and leave the cached copy alone.
+            var lines = Regex.Matches(text, @"^\W*(?<l>[^:\n]+):\s*(?<p>\d+(\.\d+)?)% used(?:.*?resets (?<r>[^(\n]+?)\s*(?:\((?<z>[^)\n]+)\))?\s*$)?", RegexOptions.Multiline)
+                .Select(m => new LimitView(Label(m.Groups["l"].Value.Trim()),
+                    double.Parse(m.Groups["p"].Value, System.Globalization.CultureInfo.InvariantCulture),
+                    ResetTime(m.Groups["r"].Value, m.Groups["z"].Value))).ToList();
             if (lines.Count > 0) { _printed = new(LimitState.Ok, DateTime.UtcNow, lines); return LimitState.Ok; }
 
             // Signed out, the report still succeeds but leaves the limits out.
@@ -75,6 +76,31 @@ public sealed class Limits
             Problem = $"{exe}: {e.Message}";
             return LimitState.Unavailable;
         }
+    }
+
+    private static string Label(string printed) => printed switch
+    {
+        "Current session" => "5-hour limit",
+        "Current week (all models)" => "Weekly limit",
+        _ => printed.Replace("Current week", "Weekly")
+    };
+
+    /// <summary>Reads "Dec 28, 5:40am" in the named time zone; null when it is written some other way.</summary>
+    private static DateTime? ResetTime(string text, string zone)
+    {
+        string[] formats = ["MMM d, h:mmtt", "MMM d, htt", "h:mmtt", "htt"];
+        if (!DateTime.TryParseExact(text.Trim(), formats, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var at)) return null;
+        if (!TimeZoneInfo.TryFindSystemTimeZoneById(zone, out var tz)) tz = TimeZoneInfo.Local;
+        try
+        {
+            var utc = TimeZoneInfo.ConvertTimeToUtc(at, tz);
+            // The year is never printed, and the date is left out when it is close.
+            if (utc < DateTime.UtcNow.AddDays(-30)) utc = utc.AddYears(1);
+            else if (utc < DateTime.UtcNow && !text.Contains(',')) utc = utc.AddDays(1);
+            return utc;
+        }
+        catch (ArgumentException) { return null; }   // a time skipped by daylight saving
     }
 
     private static async Task<string> Run(string exe, CancellationToken stop, params string[] args)
