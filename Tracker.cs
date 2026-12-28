@@ -1,0 +1,188 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+
+namespace AgentTracker;
+
+public enum RunState { Working, NeedsYou, Stopped, Done }
+
+public sealed record StepView(string Text, StepStatus Status, TimeSpan? Worked, Tokens Used, double Fill);
+public sealed record PromptView(string Id, string Text, RunState State, double? Percent, TimeSpan? Eta,
+    TimeSpan Worked, Tokens Used, DateTime Start, string? Activity, IReadOnlyList<StepView> Steps);
+public sealed record ChatView(string Id, string Title, string Project, string? Model, long Context, RunState State,
+    DateTime LastActivity, IReadOnlyList<PromptView> Prompts);
+public sealed record Snapshot(IReadOnlyList<ChatView> Chats, Tokens Today);
+
+/// <summary>Finds recent Claude Code chats on this computer and works out how far along each one is.</summary>
+public sealed class Tracker
+{
+    private const int MaxChats = 20, MaxPrompts = 12;
+    private static readonly TimeSpan Window = TimeSpan.FromHours(48);
+    private static readonly string Root = Path.Combine(
+        Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is { Length: > 0 } d ? d
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"));
+
+    private readonly Dictionary<string, Transcript> _open = [];
+    private DateTime _nextScan;
+
+    private sealed record Live(string? Name, string? Status);
+
+    public IEnumerable<Transcript> Transcripts => _open.Values;
+
+    public Snapshot Poll()
+    {
+        var live = ReadLive();
+        if (DateTime.UtcNow >= _nextScan) { Discover(live); _nextScan = DateTime.UtcNow.AddSeconds(3); }
+
+        Parallel.ForEach(_open.Values, t =>
+        {
+            try { t.Poll(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            var status = live.GetValueOrDefault(t.SessionId)?.Status;
+            // The status file and the transcript are written separately, so give them a moment to agree.
+            if (t.TurnOpen && status is null or "idle" && DateTime.UtcNow - t.LastActivity > TimeSpan.FromSeconds(5))
+                t.CloseStale();
+        });
+
+        var typical = TypicalStep(_open.Values);
+        List<ChatView> chats = [.. _open.Values.Where(t => t.Prompts.Count > 0)
+            .Select(t => View(t, live.GetValueOrDefault(t.SessionId), typical))
+            .OrderBy(c => c.State switch { RunState.Working => 0, RunState.NeedsYou => 1, _ => 2 })
+            .ThenByDescending(c => c.Prompts[0].State == RunState.Working ? c.Prompts[0].Start : c.LastActivity)
+            .Take(MaxChats)];
+
+        // A forked chat starts with a copy of the original's replies, so count each reply once.
+        var midnight = DateTime.Today.ToUniversalTime();
+        var today = _open.Values.SelectMany(t => t.Calls).Where(c => c.At >= midnight).DistinctBy(c => c.Id)
+            .Aggregate(default(Tokens), (sum, c) => sum + c.Used);
+        return new(chats, today);
+    }
+
+    private void Discover(Dictionary<string, Live> live)
+    {
+        var projects = Path.Combine(Root, "projects");
+        if (!Directory.Exists(projects)) return;
+        var cutoff = DateTime.UtcNow - Window;
+        foreach (var dir in Directory.EnumerateDirectories(projects))
+            foreach (var f in new DirectoryInfo(dir).EnumerateFiles("*.jsonl"))
+            {
+                var id = Path.GetFileNameWithoutExtension(f.Name);
+                if (f.LastWriteTimeUtc > cutoff || live.GetValueOrDefault(id)?.Status == "busy")
+                    _open.TryAdd(f.FullName, new Transcript(f.FullName));
+                else _open.Remove(f.FullName);
+            }
+        foreach (var gone in _open.Keys.Where(p => !File.Exists(p)).ToList()) _open.Remove(gone);
+    }
+
+    /// <summary>Claude Code keeps one small status file per running process.</summary>
+    private static Dictionary<string, Live> ReadLive()
+    {
+        var found = new Dictionary<string, Live>();
+        var dir = Path.Combine(Root, "sessions");
+        if (!Directory.Exists(dir)) return found;
+        foreach (var f in Directory.EnumerateFiles(dir, "*.json"))
+            try
+            {
+                using var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var doc = JsonDocument.Parse(fs);
+                var o = doc.RootElement;
+                if (!IsRunning(o.GetProperty("pid").GetInt32(), Get(o, "procStart"))) continue;
+                found[Get(o, "sessionId") ?? ""] = new Live(Get(o, "name"), Get(o, "status"));
+            }
+            catch (Exception e) when (e is IOException or JsonException or KeyNotFoundException
+                or UnauthorizedAccessException or InvalidOperationException) { }
+        return found;
+
+        static string? Get(JsonElement o, string k) =>
+            o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+    }
+
+    private static bool IsRunning(int pid, string? started)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            // Windows reuses process ids, so the start time has to match as well.
+            return !long.TryParse(started, out var t) || Math.Abs(p.StartTime.ToFileTimeUtc() - t) < TimeSpan.TicksPerSecond * 2;
+        }
+        catch (ArgumentException) { return false; }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { return true; }
+    }
+
+    private static ChatView View(Transcript t, Live? live, TimeSpan typical)
+    {
+        var now = DateTime.UtcNow;
+        var views = new List<PromptView>();
+        for (int i = t.Prompts.Count - 1; i >= 0 && views.Count < MaxPrompts; i--)
+        {
+            var p = t.Prompts[i];
+            bool latest = i == t.Prompts.Count - 1;
+            var end = latest ? now : t.Prompts[i + 1].Start;
+            bool unfinished = p.Steps.Any(s => s.Status != StepStatus.Done);
+
+            var state =
+                latest && t.TurnOpen ? (t.AskingUser || live?.Status is not (null or "busy" or "idle") ? RunState.NeedsYou : RunState.Working)
+                : latest && p.Blocked ? RunState.NeedsYou
+                : p.Interrupted || unfinished ? RunState.Stopped
+                : RunState.Done;
+
+            var est = Estimator.For(p, s => t.Worked(s.Start!.Value, s.End ?? end), t.Worked(p.Start, end), typical);
+            var steps = p.Steps.Select(s => new StepView(s.Text, s.Status,
+                s.Start is null ? null : t.Worked(s.Start.Value, s.End ?? end),
+                s.Start is null ? default : t.Used(s.Start.Value, s.End ?? end),
+                s.Status switch { StepStatus.Done => 1, StepStatus.Active => est.ActiveFill, _ => 0 })).ToList();
+
+            views.Add(new PromptView(p.Id, p.Text, state,
+                p.Steps.Count > 0 ? est.Percent : state == RunState.Done ? 100 : null,
+                state == RunState.Working && p.Steps.Count > 0 ? est.Remaining : null,
+                t.Worked(p.Start, end), t.Used(p.Start, end), p.Start.ToLocalTime(),
+                state is RunState.Working or RunState.NeedsYou && latest ? t.Activity : null, steps));
+        }
+        var project = Path.GetFileName((t.Cwd ?? "").TrimEnd('\\', '/'));
+        if (project.StartsWith("scratch-")) project = "No project";
+        return new ChatView(t.SessionId, live?.Name ?? t.Title ?? project, project, t.Model, t.Context, views[0].State,
+            t.LastActivity.ToLocalTime(), views);
+    }
+
+    /// <summary>How long a step usually takes, from every finished step in the recent chats.</summary>
+    public static TimeSpan TypicalStep(IEnumerable<Transcript> all)
+    {
+        var d = all.SelectMany(t => t.Prompts.SelectMany(p => p.Steps)
+            .Where(s => s is { Status: StepStatus.Done, Start: not null, End: not null })
+            .Select(s => t.Worked(s.Start!.Value, s.End!.Value).TotalSeconds)).Where(x => x > 1).Order().ToList();
+        return TimeSpan.FromSeconds(d.Count < 5 ? 90 : d[d.Count / 2]);
+    }
+}
+
+public readonly record struct Estimate(double Percent, TimeSpan Remaining, double ActiveFill);
+
+/// <summary>
+/// Steps are the only progress an agent reports, so the time left is a guess from pace:
+/// the time worked on this prompt per finished step, steadied by how long steps usually take.
+/// </summary>
+public static class Estimator
+{
+    public static Estimate For(Prompt p, Func<Step, TimeSpan> worked, TimeSpan total, TimeSpan typical)
+    {
+        if (p.Steps.Count == 0) return default;
+        double active = 0; int finished = 0, done = 0, pending = 0; bool running = false;
+        foreach (var s in p.Steps)
+            switch (s.Status)
+            {
+                case StepStatus.Done:
+                    done++;
+                    if (s.End > p.Start) finished++;   // steps carried over from an earlier prompt don't count
+                    break;
+                case StepStatus.Active: running = true; active += worked(s).TotalSeconds; break;
+                default: pending++; break;
+            }
+        // Total time per finished step, counting the step in hand. Using all the time worked (not just the
+        // time of tracked steps) keeps the pace honest when the agent rewrites its plan halfway through.
+        double pace = (total + typical).TotalSeconds / (finished + 1 + (running ? 1 : 0));
+        // A step that has overrun its expected length tends to keep going in proportion.
+        double left = running ? Math.Max(pace - active, active * 0.35) : 0;
+        double fill = running ? active / Math.Max(active + left, 1) : 0;
+        double pct = 100 * (done + fill) / p.Steps.Count;
+        return new Estimate(done == p.Steps.Count ? 100 : Math.Min(pct, 99),
+            TimeSpan.FromSeconds(left + pending * pace), fill);
+    }
+}

@@ -1,0 +1,16 @@
+<Application x:Class="AgentTracker.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Application.Resources>
+    <SolidColorBrush x:Key="Bg" Color="#14171C"/>
+    <SolidColorBrush x:Key="Card" Color="#1D2128"/>
+    <SolidColorBrush x:Key="Hover" Color="#272C35"/>
+    <SolidColorBrush x:Key="Line" Color="#343A46"/>
+    <SolidColorBrush x:Key="Text" Color="#ECEEF2"/>
+    <SolidColorBrush x:Key="TextMuted" Color="#A0A8B6"/>
+    <SolidColorBrush x:Key="TextFaint" Color="#697283"/>
+    <SolidColorBrush x:Key="Working" Color="#6CB0FF"/>
+    <SolidColorBrush x:Key="Done" Color="#5FBF8F"/>
+    <SolidColorBrush x:Key="NeedsYou" Color="#F2B65C"/>
+  </Application.Resources>
+</Application>

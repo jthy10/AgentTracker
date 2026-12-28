@@ -1,0 +1,148 @@
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+
+namespace AgentTracker;
+
+public partial class MainWindow : Window
+{
+    private sealed record Saved(double Left, double Top, double Width, double Height, bool Pinned);
+    private static readonly string SettingsFile = Path.Combine(AppContext.BaseDirectory, "window.json");
+
+    private readonly MainVm _vm = new();
+    private readonly CancellationTokenSource _stop = new();
+    private readonly string? _shot;
+    private readonly bool _shotEarlier, _demo;
+    private readonly Limits _limits = new();
+
+    public MainWindow() : this(null, []) { }
+
+    public MainWindow(string? shot, string[] options)
+    {
+        InitializeComponent();
+        _shot = shot;
+        (_shotEarlier, _demo) = (options.Contains("--earlier"), options.Contains("--demo"));
+        DataContext = _vm;
+        _vm.Update(new LimitsView(LimitState.Checking, null, []));
+        if (_shot is null) Restore();
+        else { ShowActivated = false; ShowInTaskbar = false; WindowStartupLocation = WindowStartupLocation.Manual; Left = -4000; Height = 2600; }
+        Loaded += async (_, _) =>
+        {
+            if (_demo) { _vm.Update(Demo.Limits); _vm.Update(Demo.Chats); if (_shot != null) await Shoot(); }
+            else await Task.WhenAll(Follow(), FollowLimits());
+        };
+        Closing += (_, _) => { _stop.Cancel(); if (_shot is null) Save(); };
+    }
+
+    private async Task Follow()
+    {
+        var tracker = new Tracker();
+        try
+        {
+            while (true)
+            {
+                try { _vm.Update(await Task.Run(tracker.Poll, _stop.Token)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                { _vm.Summary = "Can't read the chats right now, retrying"; }
+                if (_shot != null) { await Shoot(); return; }
+                await Task.Delay(1000, _stop.Token);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task FollowLimits()
+    {
+        try
+        {
+            while (true)
+            {
+                _vm.Update(await Task.Run(() => _limits.Refresh(_stop.Token), _stop.Token));
+                await Task.Delay(5000, _stop.Token);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async void SignInClick(object sender, RoutedEventArgs e)
+    {
+        if (!Limits.OpenSignIn()) { _vm.LimitNote = "Couldn't open the sign-in. Run \"claude auth login\" in a terminal."; return; }
+        // Look again now and then while the person signs in, rather than waiting for the next regular check.
+        for (int i = 0; i < 12 && _vm.CanSignIn && !_stop.IsCancellationRequested; i++)
+        {
+            await Task.Delay(15000);
+            _limits.AskSoon();
+        }
+    }
+
+    private async Task Shoot()
+    {
+        for (int i = 0; i < 40 && !_demo && _vm.LimitNote.StartsWith("Checking"); i++) await Task.Delay(250);
+        if (_shotEarlier) foreach (var c in _vm.Chats.Where(c => c.Earlier.Count > 0)) c.ShowEarlier = true;
+        await Task.Delay(1200);
+        FrameworkElement target = _shotEarlier ? List : Root;   // the whole list, or just what the window shows
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var bmp = new RenderTargetBitmap((int)(target.ActualWidth * dpi.DpiScaleX), (int)(target.ActualHeight * dpi.DpiScaleY),
+            dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+        bmp.Render(target);
+        var png = new PngBitmapEncoder { Frames = { BitmapFrame.Create(bmp) } };
+        using (var f = File.Create(_shot!)) png.Save(f);
+        Close();
+    }
+
+    private void ChatLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!SystemParameters.ClientAreaAnimation) return;
+        var el = (FrameworkElement)sender;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var slide = new TranslateTransform();
+        el.RenderTransform = slide;
+        el.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(250)));
+        slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(10, 0, TimeSpan.FromMilliseconds(250)) { EasingFunction = ease });
+    }
+
+    public void BringForward()
+    {
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    private void Restore()
+    {
+        var area = SystemParameters.WorkArea;
+        Height = Math.Min(Height, area.Height - 40);
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Left = area.Right - Width - 20; Top = area.Top + 20;
+        try
+        {
+            if (JsonSerializer.Deserialize<Saved>(File.ReadAllText(SettingsFile)) is not { } s) return;
+            Width = s.Width; Height = s.Height;
+            Pin.IsChecked = s.Pinned;
+            // Ignore a saved spot on a monitor that is no longer connected.
+            var screen = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
+                SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
+            if (screen.Contains(new Point(s.Left + 60, s.Top + 20))) { Left = s.Left; Top = s.Top; }
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
+    }
+
+    private void Save()
+    {
+        var b = RestoreBounds;
+        if (b.IsEmpty) return;
+        try { File.WriteAllText(SettingsFile, JsonSerializer.Serialize(new Saved(b.Left, b.Top, b.Width, b.Height, Topmost))); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    private void PinChanged(object sender, RoutedEventArgs e) { Topmost = Pin.IsChecked == true; ShowPin(); }
+    private void ShowPin()
+    {
+        Pin.Content = Topmost ? "\uE841" : "\uE718";
+        if (Topmost) Pin.SetResourceReference(ForegroundProperty, "Working"); else Pin.ClearValue(ForegroundProperty);
+    }
+    private void MinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void CloseClick(object sender, RoutedEventArgs e) => Close();
+}
