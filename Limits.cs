@@ -25,12 +25,31 @@ public sealed class Limits
     private DateTime _next;
     private LimitState _state = LimitState.Checking;
     private LimitsView? _printed;
+    private DateTime _ignoreBefore;
 
     /// <summary>Why the last check failed, for the developer report.</summary>
     public string? Problem { get; private set; }
 
     /// <summary>Makes the next <see cref="Refresh"/> ask again right away.</summary>
     public void AskSoon() => _next = default;
+
+    /// <summary>Signs Claude Code on this PC out through the official program. Returns what went wrong, or null.</summary>
+    public async Task<string?> SignOut(CancellationToken stop)
+    {
+        if (ClaudeCli.Find() is not { } exe) return "Claude Code wasn't found.";
+        try
+        {
+            var (code, output) = await ClaudeCli.Run(exe, Path.GetTempPath(), stop, "auth", "logout");
+            if (code != 0) return output.Trim().Split('\n')[0].Trim();
+            _ignoreBefore = DateTime.UtcNow;   // the copy on disk may still hold the old account's limits
+            _printed = null;
+            _state = LimitState.SignInNeeded;
+            AskSoon();
+            return null;
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException)
+        { return e.Message; }
+    }
 
     public async Task<LimitsView> Refresh(CancellationToken stop)
     {
@@ -39,7 +58,7 @@ public sealed class Limits
             _next = DateTime.UtcNow + Every;
             _state = await Ask(stop);
         }
-        var cached = ReadCache();
+        var cached = ReadCache() is { } c && c.AsOf > _ignoreBefore ? c : null;
         var best = cached is { Windows.Count: > 0 } && (_printed is null || cached.AsOf >= _printed.AsOf) ? cached : _printed;
         return best is null ? new(_state == LimitState.Ok ? LimitState.Unavailable : _state, null, [])
             : best with { State = _state, Windows = [.. best.Windows.Where(w => w.ResetsAt is null || w.ResetsAt > DateTime.UtcNow)] };
@@ -68,8 +87,9 @@ public sealed class Limits
             // Signed out, the report still succeeds but leaves the limits out.
             Problem = $"no limits in the report from {exe}";
             using var auth = JsonDocument.Parse(await Ask(exe, stop, "auth", "status"));
-            return auth.RootElement.TryGetProperty("loggedIn", out var on) && on.ValueKind == JsonValueKind.False
-                ? LimitState.SignInNeeded : LimitState.Unavailable;
+            if (!auth.RootElement.TryGetProperty("loggedIn", out var on) || on.ValueKind != JsonValueKind.False) return LimitState.Unavailable;
+            _printed = null;
+            return LimitState.SignInNeeded;
         }
         catch (Exception e) when (e is IOException or JsonException or KeyNotFoundException or InvalidOperationException
             or System.ComponentModel.Win32Exception or OperationCanceledException)

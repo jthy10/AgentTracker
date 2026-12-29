@@ -275,6 +275,8 @@
     <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <DockPanel Margin="18,0,10,0">
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+        <ToggleButton x:Name="Gear" Style="{StaticResource Caption}" Content="&#xE713;" Checked="GearChanged" Unchecked="GearChanged"
+                      ToolTip="Settings" AutomationProperties.Name="Settings"/>
         <ToggleButton x:Name="Pin" Style="{StaticResource Caption}" Content="&#xE718;" Checked="PinChanged" Unchecked="PinChanged"
                       ToolTip="Keep on top of other windows" AutomationProperties.Name="Keep on top"/>
         <Button Style="{StaticResource Caption}" Content="&#xE921;" Click="MinimizeClick" ToolTip="Minimize" AutomationProperties.Name="Minimize"/>
@@ -344,7 +346,7 @@
         </TextBlock.Style>
       </TextBlock>
     </StackPanel>
-    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="14,0,6,6">
+    <ScrollViewer x:Name="ChatScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="14,0,6,6">
       <StackPanel x:Name="List" Background="{StaticResource Bg}">
         <TextBlock Text="{Binding Empty}" TextWrapping="Wrap" Margin="4,8">
           <TextBlock.Style>
@@ -355,6 +357,79 @@
           </TextBlock.Style>
         </TextBlock>
         <ItemsControl ItemsSource="{Binding Chats}" ItemTemplate="{StaticResource ChatCard}" Focusable="False" Margin="0,0,8,0"/>
+      </StackPanel>
+    </ScrollViewer>
+    <ScrollViewer x:Name="SettingsPanel" Grid.Row="2" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="18,0,18,12">
+      <StackPanel>
+        <TextBlock Text="Settings" FontSize="15" FontWeight="SemiBold"/>
+        <TextBlock Text="Window" FontWeight="SemiBold" Margin="0,14,0,4"/>
+        <ToggleButton IsChecked="{Binding IsChecked, ElementName=Pin}" Style="{StaticResource Switch}" Margin="-9,0,0,0" Content="Keep on top of other windows"/>
+        <ToggleButton IsChecked="{Binding Settings.Startup}" Style="{StaticResource Switch}" Margin="-9,0,0,0" Content="Open when I sign in to Windows"/>
+        <TextBlock Text="When a chat finishes, needs you or hits a limit" FontWeight="SemiBold" Margin="0,14,0,4"/>
+        <ToggleButton IsChecked="{Binding Settings.Flash}" Style="{StaticResource Switch}" Margin="-9,0,0,0" Content="Flash the taskbar button"/>
+        <ToggleButton IsChecked="{Binding Settings.Sound}" Style="{StaticResource Switch}" Margin="-9,0,0,0" Content="Play a sound"/>
+        <TextBlock Text="Show finished chats from the last" FontWeight="SemiBold" Margin="0,14,0,4"/>
+        <StackPanel x:Name="DayChoices" Orientation="Horizontal" Margin="-9,0,0,0">
+          <RadioButton GroupName="Days" Tag="1" Content="24 hours" Click="DaysClick" Style="{StaticResource Switch}"/>
+          <RadioButton GroupName="Days" Tag="2" Content="2 days" Click="DaysClick" Style="{StaticResource Switch}"/>
+          <RadioButton GroupName="Days" Tag="7" Content="7 days" Click="DaysClick" Style="{StaticResource Switch}"/>
+        </StackPanel>
+        <TextBlock Text="Updates" FontWeight="SemiBold" Margin="0,14,0,4"/>
+        <ToggleButton IsChecked="{Binding Settings.CheckUpdates}" Style="{StaticResource Switch}" Margin="-9,0,0,0" Content="Check for updates automatically" ToolTip="Looks at this app's GitHub releases when it opens and every six hours. Nothing is installed until you click."/>
+        <TextBlock Text="{Binding Settings.Problem}" TextWrapping="Wrap" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite">
+          <TextBlock.Style>
+            <Style TargetType="TextBlock" BasedOn="{StaticResource Muted}">
+              <Setter Property="Foreground" Value="{StaticResource NeedsYou}"/>
+              <Style.Triggers><DataTrigger Binding="{Binding Settings.Problem}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+            </Style>
+          </TextBlock.Style>
+        </TextBlock>
+        <TextBlock Text="Claude account" FontWeight="SemiBold" Margin="0,14,0,4"/>
+        <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+          <Button x:Name="LogOutButton" Content="{Binding LogOutLabel}" Click="LogOutClick" Padding="12,4" Margin="0,0,8,0" FontSize="12">
+            <Button.Style>
+              <Style TargetType="Button" BasedOn="{StaticResource Flat}">
+                <Setter Property="Background" Value="{StaticResource Hover}"/>
+                <Setter Property="Foreground" Value="{StaticResource Text}"/>
+                <Style.Triggers>
+                  <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+                  <DataTrigger Binding="{Binding CanSignIn}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Button.Style>
+          </Button>
+          <Button x:Name="LogOutCancel" Content="Cancel" Click="LogOutCancelClick" Padding="12,4" Margin="0,0,8,0" FontSize="12" Visibility="Collapsed">
+            <Button.Style>
+              <Style TargetType="Button" BasedOn="{StaticResource Flat}">
+                <Setter Property="Background" Value="{StaticResource Hover}"/>
+                <Setter Property="Foreground" Value="{StaticResource Text}"/>
+                <Style.Triggers>
+                  <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+                </Style.Triggers>
+              </Style>
+            </Button.Style>
+          </Button>
+          <Button x:Name="SettingsSignIn" Content="Sign in" Click="SignInClick" Padding="12,4" Margin="0,0,8,0" FontSize="12">
+            <Button.Style>
+              <Style TargetType="Button" BasedOn="{StaticResource Flat}">
+                <Setter Property="Background" Value="{StaticResource Hover}"/>
+                <Setter Property="Foreground" Value="{StaticResource Text}"/>
+                <Style.Triggers>
+                  <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+                  <DataTrigger Binding="{Binding CanSignIn}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Button.Style>
+          </Button>
+        </StackPanel>
+        <TextBlock Text="{Binding AccountNote}" TextWrapping="Wrap" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite">
+          <TextBlock.Style>
+            <Style TargetType="TextBlock" BasedOn="{StaticResource Muted}">
+              <Setter Property="Foreground" Value="{StaticResource TextMuted}"/>
+              <Style.Triggers><DataTrigger Binding="{Binding AccountNote}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+            </Style>
+          </TextBlock.Style>
+        </TextBlock>
       </StackPanel>
     </ScrollViewer>
     <Border Grid.Row="3" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="18,8,18,10">

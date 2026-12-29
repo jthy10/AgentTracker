@@ -188,6 +188,10 @@ public sealed class MainVm : Vm
     public string UpdateLabel { get => _updateLabel; set => Set(ref _updateLabel, value); }
     public string UpdateNote { get => _updateNote; set => Set(ref _updateNote, value); }
     public bool UpdateReady { get => _updateReady; set => Set(ref _updateReady, value); }
+    private string _accountNote = "", _logOutLabel = "Log out";
+    public string AccountNote { get => _accountNote; set => Set(ref _accountNote, value); }
+    public string LogOutLabel { get => _logOutLabel; set => Set(ref _logOutLabel, value); }
+    public required AppSettings Settings { get; init; }
     public string Version { get; } = $"Version {Updater.Current}";
     public ObservableCollection<LimitVm> Limits { get; } = [];
     public ObservableCollection<ChatVm> Chats { get; } = [];
@@ -222,6 +226,6 @@ public sealed class MainVm : Vm
         int working = data.Count(c => c.State == RunState.Working), needs = data.Count(c => c.State == RunState.NeedsYou),
             limited = data.Count(c => c.State == RunState.Limited);
         Summary = (working == 0 ? "Nothing running" : $"{working} working") + (needs == 0 ? "" : $", {needs} waiting for you") + (limited == 0 ? "" : $", {limited} at limit");
-        Empty = data.Count == 0 ? "No Claude Code chats in the last two days. Start one and it shows up here." : "";
+        Empty = data.Count == 0 ? "No recent Claude Code chats. Start one and it shows up here." : "";
     }
 }

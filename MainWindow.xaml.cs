@@ -1,6 +1,9 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
@@ -12,7 +15,9 @@ public partial class MainWindow : Window
     private sealed record Saved(double Left, double Top, double Width, double Height, bool Pinned);
     private static readonly string SettingsFile = Path.Combine(AppContext.BaseDirectory, "window.json");
 
-    private readonly MainVm _vm = new();
+    private readonly MainVm _vm;
+    private readonly AppSettings _settings;
+    private readonly Dictionary<string, RunState> _before = [];
     private readonly CancellationTokenSource _stop = new();
     private readonly string? _shot;
     private readonly bool _shotEarlier, _demo;
@@ -31,7 +36,10 @@ public partial class MainWindow : Window
         InitializeComponent();
         _shot = shot;
         (_shotEarlier, _demo) = (options.Contains("--earlier"), options.Contains("--demo"));
-        DataContext = _vm;
+        _settings = new(_demo ? null : Path.Combine(AppContext.BaseDirectory, "settings.json"));
+        DataContext = _vm = new() { Settings = _settings };
+        foreach (var r in DayChoices.Children.OfType<RadioButton>()) r.IsChecked = (string)r.Tag == _settings.Days.ToString();
+        Gear.IsChecked = options.Contains("--settings");
         _vm.AutoResume = _resume.Enabled;
         _vm.KeepSession = _starter.Enabled;
         _vm.PropertyChanged += (_, e) =>
@@ -60,9 +68,11 @@ public partial class MainWindow : Window
             {
                 try
                 {
+                    tracker.Days = _settings.Days;
                     var seen = await Task.Run(tracker.Poll, _stop.Token);
                     _stops = seen.Stops;
                     _vm.Update(seen);
+                    Alert(seen.Chats);
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 { _vm.Summary = "Can't read the chats right now, retrying"; }
@@ -120,7 +130,7 @@ public partial class MainWindow : Window
         {
             while (true)
             {
-                if (UpdateButton.IsEnabled) await CheckForUpdate(false);
+                if (_settings.CheckUpdates && UpdateButton.IsEnabled) await CheckForUpdate(false);
                 await Task.Delay(TimeSpan.FromHours(6), _stop.Token);
             }
         }
@@ -172,13 +182,73 @@ public partial class MainWindow : Window
 
     private async void SignInClick(object sender, RoutedEventArgs e)
     {
-        if (!Limits.OpenSignIn()) { _vm.LimitNote = "Couldn't open the sign-in. Run \"claude auth login\" in a terminal."; return; }
+        if (!Limits.OpenSignIn()) { _vm.LimitNote = _vm.AccountNote = "Couldn't open the sign-in. Run \"claude auth login\" in a terminal."; return; }
+        _vm.AccountNote = "";
         // Look again now and then while the person signs in, rather than waiting for the next regular check.
         for (int i = 0; i < 12 && _vm.CanSignIn && !_stop.IsCancellationRequested; i++)
         {
             await Task.Delay(15000);
             _limits.AskSoon();
         }
+    }
+
+    /// <summary>Gets the person's attention when a chat stops working, if they asked for that.</summary>
+    private void Alert(IReadOnlyList<ChatView> chats)
+    {
+        var stopped = chats.Any(c => c.State is RunState.Done or RunState.NeedsYou or RunState.Limited
+            && _before.TryGetValue(c.Id, out var was) && was == RunState.Working);
+        _before.Clear();
+        foreach (var c in chats) _before[c.Id] = c.State;
+        if (!stopped || _shot != null) return;
+        if (_settings.Sound) System.Media.SystemSounds.Asterisk.Play();
+        if (_settings.Flash && !IsActive) FlashWindow(new WindowInteropHelper(this).Handle, true);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool FlashWindow(IntPtr window, bool invert);
+
+    private void GearChanged(object sender, RoutedEventArgs e)
+    {
+        var open = Gear.IsChecked == true;
+        SettingsPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        Usage.Visibility = ChatScroll.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        if (open) Gear.SetResourceReference(ForegroundProperty, "Working"); else Gear.ClearValue(ForegroundProperty);
+        CancelLogOut();
+        _vm.AccountNote = "";
+    }
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && Gear.IsChecked == true) { Gear.IsChecked = false; e.Handled = true; }
+        base.OnPreviewKeyDown(e);
+    }
+
+    private void DaysClick(object sender, RoutedEventArgs e) => _settings.Days = int.Parse((string)((RadioButton)sender).Tag);
+
+    private void CancelLogOut() { _vm.LogOutLabel = "Log out"; LogOutCancel.Visibility = Visibility.Collapsed; }
+    private void LogOutCancelClick(object sender, RoutedEventArgs e) { CancelLogOut(); _vm.AccountNote = ""; }
+
+    private async void LogOutClick(object sender, RoutedEventArgs e)
+    {
+        if (_demo) return;
+        if (LogOutCancel.Visibility != Visibility.Visible)
+        {
+            LogOutCancel.Visibility = Visibility.Visible;
+            _vm.LogOutLabel = "Yes, log out";
+            _vm.AccountNote = "Log out of Claude Code on this PC? Chats running in a terminal or editor may stop until you sign in again.";
+            return;
+        }
+        CancelLogOut();
+        if (_launching) { _vm.AccountNote = "A chat is just being started. Try again in a moment."; return; }
+        LogOutButton.IsEnabled = false;
+        _vm.AccountNote = "Logging out…";
+        try
+        {
+            var error = await Task.Run(() => _limits.SignOut(_stop.Token));
+            _vm.AccountNote = error is null ? "Logged out of Claude Code." : $"Couldn't log out: {error}";
+            if (error is null) _vm.Update(_latest = new(LimitState.SignInNeeded, null, []));
+        }
+        finally { LogOutButton.IsEnabled = true; }
     }
 
     private async Task Shoot()

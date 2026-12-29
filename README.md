@@ -33,7 +33,7 @@ dotnet publish -c Release -o app
 | **Limits** | Your 5-hour and weekly plan limits, checked every five minutes. |
 
 Sub-tasks come from the task list that Claude Code keeps in the Claude desktop app. A prompt without one still
-shows its time and tokens. Chats from the last 48 hours are listed.
+shows its time and tokens. Chats from the last 48 hours are listed; you can change that in the settings.
 
 ## Usage limits
 
@@ -68,6 +68,17 @@ It is off until you turn it on, and Agent Tracker has to stay open with the PC a
 - It pauses when a weekly limit is nearly used up (98%), so it doesn't spend usage credits.
 - It gives you earlier resets, not a bigger weekly limit.
 
+## Settings
+
+The gear at the top opens the settings; the gear or Esc closes them.
+
+- **Window:** keep it on top, or open it when you sign in to Windows.
+- **Alerts:** flash the taskbar button or play a sound when a chat finishes, needs you or hits a limit. Both start off.
+- **Finished chats:** list the last 24 hours, 2 days or 7 days.
+- **Updates:** turn the automatic check off. The button at the bottom still works.
+- **Claude account:** log out of Claude Code on this PC, or sign in again. It asks first, then runs the official
+  `claude auth logout`.
+
 ## Updates
 
 Agent Tracker checks this repository's releases when it opens and every six hours. When there is a newer one, the button at
@@ -77,7 +88,7 @@ SHA-256 that GitHub lists, replaces the program and reopens it. Nothing is insta
 ## Privacy
 
 Agent Tracker reads the files Claude Code already keeps in your user folder (`.claude` and `.claude.json`).
-It never changes them and never reads your login token. Its only network requests of its own go to GitHub, to look for and
+It never changes them itself and never reads your login token. **Log out** asks the official `claude` program to remove your sign-in. Its only network requests of its own go to GitHub, to look for and
 download updates, and carry nothing about you or your chats. The limits check,
 auto-resume and session starter run the official `claude` program, which contacts Anthropic as usual.
 
@@ -93,12 +104,13 @@ These files are not a documented format, so a Claude Code update may break somet
 | `Limits.cs` | Plan limits |
 | `AutoResume.cs` | Decides when a chat may continue after a limit |
 | `SessionStarter.cs` | Decides when to start a new 5-hour session |
+| `Settings.cs` | The choices in the settings panel |
 | `Updater.cs` | Finds and installs new releases |
 | `ClaudeCli.cs` | Finds and runs the official `claude` program |
 | `ViewModels.cs`, `MainWindow.xaml` | The window |
 
 `AgentTracker.exe --report out.txt` writes everything the tracker sees, and how accurate past estimates were.
-`AgentTracker.exe --shot out.png --demo` renders the window with made-up chats.
+`AgentTracker.exe --shot out.png --demo` renders the window with made-up chats; add `--settings` for the settings panel.
 
 ## License
 

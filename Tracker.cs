@@ -17,7 +17,12 @@ public sealed record Snapshot(IReadOnlyList<ChatView> Chats, Tokens Today, IRead
 public sealed class Tracker(AutoResume? resume = null)
 {
     private const int MaxChats = 20, MaxPrompts = 12;
-    private static readonly TimeSpan Window = TimeSpan.FromHours(48);
+    // Chats a limit stopped may wait for days, so files are always looked at this far back, even when fewer are listed.
+    private const int LeastDays = 2;
+
+    /// <summary>How many days of finished chats to list.</summary>
+    public int Days { get; set; } = LeastDays;
+
     private static readonly string Root = Path.Combine(
         Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is { Length: > 0 } d ? d
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"));
@@ -46,6 +51,7 @@ public sealed class Tracker(AutoResume? resume = null)
         var typical = TypicalStep(_open.Values);
         List<ChatView> chats = [.. _open.Values.Where(t => t.Prompts.Count > 0)
             .Select(t => View(t, live.GetValueOrDefault(t.SessionId), typical))
+            .Where(c => c.State is not (RunState.Done or RunState.Stopped) || c.LastActivity.ToUniversalTime() > DateTime.UtcNow.AddDays(-Days))
             .OrderBy(c => c.State switch { RunState.Working => 0, RunState.NeedsYou => 1, RunState.Limited => 2, _ => 3 })
             .ThenByDescending(c => c.Prompts[0].State == RunState.Working ? c.Prompts[0].Start : c.LastActivity)
             .Take(MaxChats)];
@@ -62,7 +68,7 @@ public sealed class Tracker(AutoResume? resume = null)
     {
         var projects = Path.Combine(Root, "projects");
         if (!Directory.Exists(projects)) return;
-        var cutoff = DateTime.UtcNow - Window;
+        var cutoff = DateTime.UtcNow.AddDays(-Math.Max(Days, LeastDays));
         foreach (var dir in Directory.EnumerateDirectories(projects))
             foreach (var f in new DirectoryInfo(dir).EnumerateFiles("*.jsonl"))
             {
