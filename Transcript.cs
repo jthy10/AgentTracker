@@ -33,26 +33,27 @@ public readonly record struct Tokens(long Input, long Output, long Cached)
     public static Tokens operator +(Tokens a, Tokens b) => new(a.Input + b.Input, a.Output + b.Output, a.Cached + b.Cached);
 }
 
-/// <summary>What one Claude Code chat has done so far, worked out from its transcript.</summary>
-public sealed class Transcript(string path)
+/// <summary>What one Claude Code chat has done so far, worked out from its transcript. <see cref="CodexTranscript"/> does the same for Codex.</summary>
+public class Transcript(string path)
 {
     public string Path { get; } = path;
-    public string SessionId { get; } = System.IO.Path.GetFileNameWithoutExtension(path);
-    public string? Title { get; private set; }
-    public string? Cwd { get; private set; }
-    public string? Activity { get; private set; }
-    public string? Model { get; private set; }
+    public virtual Provider Provider => Provider.Claude;
+    public string SessionId { get; protected set; } = System.IO.Path.GetFileNameWithoutExtension(path);
+    public string? Title { get; set; }
+    public string? Cwd { get; protected set; }
+    public string? Activity { get; protected set; }
+    public string? Model { get; protected set; }
     /// <summary>Tokens the model had in view on its latest reply.</summary>
-    public long Context { get; private set; }
-    public bool AskingUser { get; private set; }
-    public DateTime LastActivity { get; private set; }
+    public long Context { get; protected set; }
+    public bool AskingUser { get; protected set; }
+    public DateTime LastActivity { get; protected set; }
     public List<Prompt> Prompts { get; } = [];
 
     // Stretches of time in which the agent was working. A null end is a turn still in flight.
-    private readonly List<(DateTime Start, DateTime? End)> _turns = [];
+    protected readonly List<(DateTime Start, DateTime? End)> Turns = [];
     private List<Step> _carried = [];   // the plan from the previous prompt, in case the next one keeps using it
     /// <summary>When a usage limit cut the chat off, and when it said the limit resets. Null once the chat moves on.</summary>
-    public (DateTime At, DateTime ResetsAt)? Limit { get; private set; }
+    public (DateTime At, DateTime ResetsAt)? Limit { get; protected set; }
     /// <summary>The permission mode the person last used here.</summary>
     public string? Mode { get; private set; }
     /// <summary>The folder Claude Code filed this chat under, which is where it can be resumed from.</summary>
@@ -61,11 +62,12 @@ public sealed class Transcript(string path)
     private readonly JsonlTail _tail = new(path);
     private readonly Dictionary<string, JsonlTail> _subagents = [];
     private readonly Dictionary<string, (DateTime At, Tokens Used)> _calls = [];
+    private List<(DateTime At, Tokens Used)> _helpers = [];
     private DateTime _nextSubagentScan;
 
-    public bool TurnOpen => _turns.Count > 0 && _turns[^1].End is null;
+    public bool TurnOpen => Turns.Count > 0 && Turns[^1].End is null;
 
-    public void Poll()
+    public virtual void Poll()
     {
         _tail.Poll(Wanted, Row, Reset);
 
@@ -87,38 +89,36 @@ public sealed class Transcript(string path)
         || line.IndexOf("\"type\":\"assistant\""u8) >= 0
         || line.IndexOf("\"type\":\"system\""u8) >= 0;
 
-    private void Reset()
+    protected void Reset()
     {
-        Prompts.Clear(); _turns.Clear(); _calls.Clear(); _subagents.Clear(); _carried = [];
+        Prompts.Clear(); Turns.Clear(); _calls.Clear(); _subagents.Clear(); _carried = [];
         _nextSubagentScan = default;
         Title = Activity = Model = Cwd = Mode = Home = null; Limit = null; Context = 0; AskingUser = false; LastActivity = default;
     }
 
     private void CountTokens(JsonElement o)
     {
-        if (!o.TryGetProperty("message", out var m) || Str(m, "id") is not { } id
-            || !m.TryGetProperty("usage", out var u) || u.ValueKind != JsonValueKind.Object
-            || !DateTime.TryParse(Str(o, "timestamp"), null, System.Globalization.DateTimeStyles.RoundtripKind, out var at)) return;
-        var model = Str(m, "model") ?? "";
-        if (model.StartsWith('<')) return;   // a message the program made up itself, not a model reply
-        long N(string k) => u.TryGetProperty(k, out var v) && v.TryGetInt64(out var n) ? n : 0;
-        var used = new Tokens(N("input_tokens") + N("cache_creation_input_tokens"), N("output_tokens"), N("cache_read_input_tokens"));
-        // One reply spans several rows that all repeat its usage, so it is counted once, by id.
-        _calls[id] = (at, used);
+        if (Calls.Claude(o) is not { } call) return;
+        Count(call);
         if (Flag(o, "isSidechain")) return;
-        Model = model;
-        Context = used.Input + used.Cached;
+        Model = call.Model;
+        Context = call.Used.Input + call.Used.Cached;
     }
+
+    /// <summary>One reply spans several rows that all repeat its usage, so it is counted once, by id.</summary>
+    protected void Count(Call c) => _calls[c.Id] = (c.At, c.Used);
+
+    /// <summary>Counts the replies of chats that work for this one. They may start with a copy of this chat's own.</summary>
+    public void CountHelpers(IEnumerable<Transcript> helpers) =>
+        _helpers = [.. helpers.SelectMany(h => h._calls).Where(c => !_calls.ContainsKey(c.Key)).DistinctBy(c => c.Key).Select(c => c.Value)];
 
     /// <summary>Tokens used between two moments, subagents included.</summary>
     public Tokens Used(DateTime from, DateTime to)
     {
         var sum = default(Tokens);
-        foreach (var (at, t) in _calls.Values) if (at > from && at <= to) sum += t;
+        foreach (var (at, t) in _calls.Values.Concat(_helpers)) if (at > from && at <= to) sum += t;
         return sum;
     }
-
-    public IEnumerable<(string Id, DateTime At, Tokens Used)> Calls => _calls.Select(c => (c.Key, c.Value.At, c.Value.Used));
 
     private void Row(JsonElement o)
     {
@@ -198,7 +198,7 @@ public sealed class Transcript(string path)
 
         // Anything else that wakes the agent (a finished background task, another session)
         // is more work on the prompt already in hand.
-        if (!TurnOpen) _turns.Add((ts, null));
+        if (!TurnOpen) Turns.Add((ts, null));
         Limit = null;
         Activity = null;
     }
@@ -209,8 +209,8 @@ public sealed class Transcript(string path)
         if (!TurnOpen)
         {
             // One reply is written as several rows, so a turn may go on right after its "end".
-            if (_turns.Count > 0 && ts - _turns[^1].End < TimeSpan.FromMinutes(2)) _turns[^1] = (_turns[^1].Start, null);
-            else _turns.Add((ts, null));
+            if (Turns.Count > 0 && ts - Turns[^1].End < TimeSpan.FromMinutes(2)) Turns[^1] = (Turns[^1].Start, null);
+            else Turns.Add((ts, null));
         }
         if (content.ValueKind == JsonValueKind.Array)
             foreach (var b in content.EnumerateArray())
@@ -248,20 +248,7 @@ public sealed class Transcript(string path)
 
         if (input.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
         {
-            var old = p.Steps;
-            p.Steps = [];
-            foreach (var it in items.EnumerateArray())
-            {
-                if (Str(it, "content") is not { } text) continue;
-                var s = old.Find(x => x.Text == text) ?? new Step { Text = text };
-                p.Steps.Add(s);
-                switch (Str(it, "status"))
-                {
-                    case "completed": Finish(s, ts); break;
-                    case "in_progress": Begin(s, ts); break;
-                    default: s.Status = StepStatus.Pending; s.Start = s.End = null; break;
-                }
-            }
+            SetPlan(p, items.EnumerateArray().Where(i => Str(i, "content") != null).Select(i => (Str(i, "content")!, Str(i, "status"))), ts);
             return;
         }
 
@@ -283,6 +270,24 @@ public sealed class Transcript(string path)
             && i >= 1 && i <= p.Steps.Count ? p.Steps[i - 1] : null;
     }
 
+    /// <summary>Replaces the whole plan, keeping the times of the steps that stay.</summary>
+    protected static void SetPlan(Prompt p, IEnumerable<(string Text, string? Status)> plan, DateTime ts)
+    {
+        var old = p.Steps;
+        p.Steps = [];
+        foreach (var (text, status) in plan)
+        {
+            var s = old.Find(x => x.Text == text) ?? new Step { Text = text };
+            p.Steps.Add(s);
+            switch (status)
+            {
+                case "completed": Finish(s, ts); break;
+                case "in_progress": Begin(s, ts); break;
+                default: s.Status = StepStatus.Pending; s.Start = s.End = null; break;
+            }
+        }
+    }
+
     private static void Begin(Step s, DateTime ts)
     {
         if (s.Status == StepStatus.Active) return;
@@ -296,9 +301,9 @@ public sealed class Transcript(string path)
         if (s.Start != null) s.End = ts;   // a step never seen running has no known duration
     }
 
-    private void EndTurn(DateTime ts)
+    protected void EndTurn(DateTime ts)
     {
-        if (TurnOpen) _turns[^1] = (_turns[^1].Start, ts);
+        if (TurnOpen) Turns[^1] = (Turns[^1].Start, ts);
         Activity = null;
     }
 
@@ -309,7 +314,7 @@ public sealed class Transcript(string path)
     public TimeSpan Worked(DateTime from, DateTime to)
     {
         var sum = TimeSpan.Zero;
-        foreach (var (a, b) in _turns)
+        foreach (var (a, b) in Turns)
         {
             var s = a > from ? a : from;
             var e = b is { } x && x < to ? x : to;
@@ -334,7 +339,7 @@ public sealed class Transcript(string path)
         };
     }
 
-    private static string Clean(string t)
+    protected static string Clean(string t)
     {
         t = Regex.Replace(t, @"<system-reminder>.*?</system-reminder>", "", RegexOptions.Singleline);
         t = Regex.Replace(t, @"</?[a-z_-]+( [^<>]*)?>", " ");
@@ -342,7 +347,6 @@ public sealed class Transcript(string path)
         return t.Length == 0 ? "(no text)" : t.Length > 400 ? t[..400] + "…" : t;
     }
 
-    private static string? Str(JsonElement o, string k) =>
-        o.ValueKind == JsonValueKind.Object && o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+    protected static string? Str(JsonElement o, string k) => Calls.Str(o, k);
     private static bool Flag(JsonElement o, string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
 }

@@ -5,23 +5,33 @@ namespace AgentTracker;
 /// <summary>Developer check: everything the tracker sees, and how good its time estimates have been.</summary>
 public static class Report
 {
-    public static string Build()
+    public static string Build(int days)
     {
         var sb = new StringBuilder();
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        var tracker = new Tracker();
-        var (chats, today, stops) = tracker.Poll();
+        var tracker = new Tracker { Days = days };
+        var (chats, stops, codexLimits) = tracker.Poll();
         sb.AppendLine($"first read: {clock.ElapsedMilliseconds} ms");
         clock.Restart(); tracker.Poll();
         sb.AppendLine($"next read: {clock.ElapsedMilliseconds} ms");
-        sb.AppendLine($"today: {today}");
+        clock.Restart();
+        var ledger = new UsageLedger(null);
+        foreach (var u in ledger.Refresh(default))
+        {
+            sb.AppendLine($"{u.Provider} since {u.Since:g}: today {u.Today}, 7 days {u.Week}, 30 days {u.Month}, lifetime {u.Lifetime}");
+            foreach (var m in u.Models) sb.AppendLine($"  {m.Model}: {m.Used}");
+        }
+        sb.AppendLine($"usage, first count: {clock.ElapsedMilliseconds} ms");
+        clock.Restart(); ledger.Refresh(default);
+        sb.AppendLine($"usage, next count: {clock.ElapsedMilliseconds} ms");
+        sb.AppendLine($"Codex limits: as of {codexLimits?.AsOf:g}, {string.Join(", ", codexLimits?.Windows ?? [])}");
         foreach (var s in stops) sb.AppendLine($"stopped by limit: {s}");
         var limits = new Limits();
         var l = Task.Run(() => limits.Refresh(default)).Result;
         sb.AppendLine($"limits: {l.State}, as of {l.AsOf:g}, {string.Join(", ", l.Windows)} {limits.Problem}");
         foreach (var c in chats)
         {
-            sb.AppendLine($"\n# {c.Title} [{c.Project}] {c.Model}, context {c.Context:N0}, {c.State}, last {c.LastActivity:g}");
+            sb.AppendLine($"\n# {c.Provider}: {c.Title} [{c.Project}] {c.Model}, context {c.Context:N0}, {c.State}, last {c.LastActivity:g}");
             foreach (var p in c.Prompts.Take(3))
             {
                 sb.AppendLine($"  > {p.Text[..Math.Min(70, p.Text.Length)]}\n    {p.State} {p.Percent:0}% eta={p.Eta:hh\\:mm\\:ss} worked={p.Worked:hh\\:mm\\:ss} {p.Used} from {p.Start:g} | {p.Activity}");

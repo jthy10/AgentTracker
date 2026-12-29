@@ -10,7 +10,7 @@ public sealed class AppSettings : Vm
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "AgentTracker";
     public static readonly int[] DayChoices = [1, 2, 7];
 
-    private sealed record Saved(bool Flash = false, bool Sound = false, bool CheckUpdates = true, int Days = 2);
+    private sealed record Saved(bool Flash = false, bool Sound = false, bool CheckUpdates = true, int Days = 2, bool Separate = false, Provider Tab = Provider.Claude);
 
     private readonly string? _file;
     private Saved _s = new();
@@ -35,6 +35,10 @@ public sealed class AppSettings : Vm
     public bool Sound { get => _s.Sound; set => Change(_s with { Sound = value }); }
     public bool CheckUpdates { get => _s.CheckUpdates; set => Change(_s with { CheckUpdates = value }); }
     public int Days { get => _s.Days; set => Change(_s with { Days = value }); }
+    /// <summary>Claude and Codex each get a tab, instead of one shared list.</summary>
+    public bool Separate { get => _s.Separate; set => Change(_s with { Separate = value }); }
+    /// <summary>The tab that was open last.</summary>
+    public Provider Tab { get => _s.Tab; set => Change(_s with { Tab = value }); }
     public string Problem { get => _problem; private set => Set(ref _problem, value); }
 
     /// <summary>Whether Windows opens this program at sign-in. Windows keeps this one, not the settings file.</summary>

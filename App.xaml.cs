@@ -12,10 +12,11 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
-        // Developer switches: --report <file> writes what the tracker sees plus an estimate check,
+        // Developer switches: --report <file> [days] writes what the tracker sees plus an estimate check,
         // --shot <file> renders the window to a PNG. Both exit when done.
-        // Add --demo to use made-up chats and --earlier to unfold every chat.
-        if (e.Args is ["--report", var report]) { File.WriteAllText(report, AgentTracker.Report.Build()); Shutdown(); return; }
+        // Add --demo to use made-up chats, --earlier to unfold every chat, --settings or --usage for those panels,
+        // and with --demo also --separate for tabs and --codex for the second one.
+        if (e.Args is ["--report", var report, ..]) { File.WriteAllText(report, AgentTracker.Report.Build(e.Args is [_, _, var days] ? int.Parse(days) : 2)); Shutdown(); return; }
         if (e.Args is ["--shot", var shot, ..]) { new MainWindow(shot, e.Args).Show(); return; }
 
         if (Environment.ProcessPath is { } exe)

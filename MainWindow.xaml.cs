@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private LimitsView _latest = new(LimitState.Checking, null, []);
     private Update? _update;
     private bool _launching;
+    private readonly TaskCompletionSource _counted = new();
     private volatile IReadOnlyList<LimitStop> _stops = [];
 
     public MainWindow() : this(null, []) { }
@@ -39,7 +40,13 @@ public partial class MainWindow : Window
         _settings = new(_demo ? null : Path.Combine(AppContext.BaseDirectory, "settings.json"));
         DataContext = _vm = new() { Settings = _settings };
         foreach (var r in DayChoices.Children.OfType<RadioButton>()) r.IsChecked = (string)r.Tag == _settings.Days.ToString();
+        if (_demo) (_settings.Separate, _settings.Tab) = (options.Contains("--separate"), options.Contains("--codex") ? Provider.Codex : Provider.Claude);
+        (_settings.Separate ? TabbedChoice : TogetherChoice).IsChecked = true;
+        (_settings.Tab == Provider.Codex ? CodexTabButton : ClaudeTabButton).IsChecked = true;
+        _vm.Arrange();
+        ShowPanel();
         Gear.IsChecked = options.Contains("--settings");
+        UsageOpen.IsChecked = options.Contains("--usage");
         _vm.AutoResume = _resume.Enabled;
         _vm.KeepSession = _starter.Enabled;
         _vm.PropertyChanged += (_, e) =>
@@ -53,8 +60,8 @@ public partial class MainWindow : Window
         else { ShowActivated = false; ShowInTaskbar = false; WindowStartupLocation = WindowStartupLocation.Manual; Left = -4000; Height = 2600; }
         Loaded += async (_, _) =>
         {
-            if (_demo) { _vm.Update(Demo.Limits); _vm.Update(Demo.Chats); if (_shot != null) await Shoot(); }
-            else await Task.WhenAll(Follow(), FollowLimits(), FollowUpdates());
+            if (_demo) { _vm.Update(Demo.Limits); _vm.Update(Demo.Chats); _vm.Update(Demo.Used, null); if (_shot != null) await Shoot(); }
+            else await Task.WhenAll(Follow(), FollowUsage(), FollowLimits(), FollowUpdates());
         };
         Closing += (_, _) => { _stop.Cancel(); if (_shot is null) Save(); };
     }
@@ -78,6 +85,22 @@ public partial class MainWindow : Window
                 { _vm.Summary = "Can't read the chats right now, retrying"; }
                 if (_shot != null) { await Shoot(); return; }
                 await Task.Delay(1000, _stop.Token);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task FollowUsage()
+    {
+        try
+        {
+            var ledger = await Task.Run(() => new UsageLedger(AppContext.BaseDirectory, _shot is null), _stop.Token);
+            while (true)
+            {
+                try { _vm.Update(await Task.Run(() => ledger.Refresh(_stop.Token), _stop.Token), ledger.Problem); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }   // a folder went away meanwhile; look again
+                _counted.TrySetResult();
+                await Task.Delay(5000, _stop.Token);
             }
         }
         catch (OperationCanceledException) { }
@@ -210,16 +233,43 @@ public partial class MainWindow : Window
     private void GearChanged(object sender, RoutedEventArgs e)
     {
         var open = Gear.IsChecked == true;
-        SettingsPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        Usage.Visibility = ChatScroll.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        if (open) UsageOpen.IsChecked = false;
+        ShowPanel();
         if (open) Gear.SetResourceReference(ForegroundProperty, "Working"); else Gear.ClearValue(ForegroundProperty);
         CancelLogOut();
         _vm.AccountNote = "";
     }
 
+    private void UsageOpenChanged(object sender, RoutedEventArgs e)
+    {
+        var open = UsageOpen.IsChecked == true;
+        if (open) { Gear.IsChecked = false; UsageOpen.SetResourceReference(ForegroundProperty, "Working"); } else UsageOpen.ClearValue(ForegroundProperty);
+        ShowPanel();
+    }
+
+    private void ShowPanel()
+    {
+        static Visibility If(bool shown) => shown ? Visibility.Visible : Visibility.Collapsed;
+        bool settings = Gear.IsChecked == true, usage = UsageOpen.IsChecked == true;
+        SettingsPanel.Visibility = If(settings);
+        UsagePanel.Visibility = If(usage);
+        Usage.Visibility = ChatScroll.Visibility = If(!settings && !usage);
+        Tabs.Visibility = If(_settings.Separate && !settings);
+    }
+
+    private void OpenUsageClick(object sender, RoutedEventArgs e) => UsageOpen.IsChecked = true;
+
+    private void ListsClick(object sender, RoutedEventArgs e) { _settings.Separate = sender == TabbedChoice; _vm.Arrange(); ShowPanel(); }
+    private void TabClick(object sender, RoutedEventArgs e)
+    {
+        _settings.Tab = sender == CodexTabButton ? Provider.Codex : Provider.Claude;
+        _vm.Arrange();
+        ChatScroll.ScrollToTop(); UsagePanel.ScrollToTop();
+    }
+
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
-        if (e.Key == Key.Escape && Gear.IsChecked == true) { Gear.IsChecked = false; e.Handled = true; }
+        if (e.Key == Key.Escape && (Gear.IsChecked == true || UsageOpen.IsChecked == true)) { Gear.IsChecked = UsageOpen.IsChecked = false; e.Handled = true; }
         base.OnPreviewKeyDown(e);
     }
 
@@ -253,6 +303,7 @@ public partial class MainWindow : Window
 
     private async Task Shoot()
     {
+        if (!_demo) await _counted.Task;
         for (int i = 0; i < 40 && !_demo && _vm.LimitNote.StartsWith("Checking"); i++) await Task.Delay(250);
         if (_shotEarlier) foreach (var c in _vm.Chats.Where(c => c.Earlier.Count > 0)) c.ShowEarlier = true;
         await Task.Delay(1200);

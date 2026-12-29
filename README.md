@@ -1,9 +1,9 @@
 # Agent Tracker
 
-A small Windows desktop app that shows what your Claude Code chats are doing right now: each prompt,
-its sub-tasks, percent complete, time left, time worked, tokens used, and your plan limits.
+A small Windows desktop app that shows what your Claude Code and Codex chats are doing right now: each prompt,
+its sub-tasks, percent complete, time left, time worked, tokens used, your plan limits, and your lifetime token use.
 
-<img src="docs/screenshot.png" width="430" alt="Agent Tracker with two running chats, their sub-tasks, and usage limits at the top (example data)">
+<img src="docs/screenshot.png" width="430" alt="Agent Tracker with a Claude chat and a Codex chat running, their sub-tasks, and usage limits at the top (example data)">
 
 ## Install
 
@@ -32,8 +32,31 @@ dotnet publish -c Release -o app
 | **In context** | How much the model had in view on its latest reply. |
 | **Limits** | Your 5-hour and weekly plan limits, checked every five minutes. |
 
-Sub-tasks come from the task list that Claude Code keeps in the Claude desktop app. A prompt without one still
+Sub-tasks come from the task list that Claude Code keeps in the Claude desktop app, and from Codex's own plans. A prompt without one still
 shows its time and tokens. Chats from the last 48 hours are listed; you can change that in the settings.
+
+## Claude and Codex together or apart
+
+Both share one list at first. In the settings, **In separate tabs** gives each its own tab at the top, with its own limits
+and token counts.
+
+Codex support reads the files in `.codex`, whichever Codex app wrote them. A few things differ from Claude:
+
+- Its limits are the ones Codex noted with its last reply, so they can be old if you use Codex elsewhere too.
+- Codex doesn't write down when it is waiting for your approval, so such a chat still shows as working.
+- Continuing after a limit, starting sessions and logging out are for Claude only.
+
+## Lifetime token usage
+
+The chart button at the top, or a click on the token lines, shows today, the last 7 and 30 days, your lifetime total and
+each model's share.
+
+- It starts with every chat still on this PC. Claude Code deletes old chats, so use from before the oldest one can't be
+  counted. From then on the count is kept, even after a chat is deleted.
+- Copies are counted once: forked chats and subagents that start with their parent's history don't add it again.
+- The count is in `usage.log` and `usage.json` next to the program. They hold times, model names, token counts and the
+  paths of chat files, never any text from your chats. Keep them if you move the program.
+- Use on other PCs or on the web, and requests that aren't saved as a chat, are not included.
 
 ## Usage limits
 
@@ -72,6 +95,7 @@ It is off until you turn it on, and Agent Tracker has to stay open with the PC a
 
 The gear at the top opens the settings; the gear or Esc closes them.
 
+- **Claude and Codex chats:** in one list, or in separate tabs.
 - **Window:** keep it on top, or open it when you sign in to Windows.
 - **Alerts:** flash the taskbar button or play a sound when a chat finishes, needs you or hits a limit. Both start off.
 - **Finished chats:** list the last 24 hours, 2 days or 7 days.
@@ -87,7 +111,7 @@ SHA-256 that GitHub lists, replaces the program and reopens it. Nothing is insta
 
 ## Privacy
 
-Agent Tracker reads the files Claude Code already keeps in your user folder (`.claude` and `.claude.json`).
+Agent Tracker reads the files Claude Code and Codex already keep in your user folder (`.claude`, `.claude.json` and `.codex`).
 It never changes them itself and never reads your login token. **Log out** asks the official `claude` program to remove your sign-in. Its only network requests of its own go to GitHub, to look for and
 download updates, and carry nothing about you or your chats. The limits check,
 auto-resume and session starter run the official `claude` program, which contacts Anthropic as usual.
@@ -100,6 +124,10 @@ These files are not a documented format, so a Claude Code update may break somet
 |---|---|
 | `JsonlTail.cs` | Reads only what was added to a transcript |
 | `Transcript.cs` | Turns one transcript into prompts, sub-tasks, working time and tokens |
+| `CodexTranscript.cs` | The same for one Codex chat |
+| `CodexFinder.cs` | Finds Codex chats, their names and their subagents |
+| `Calls.cs` | Reads the token use of single replies |
+| `UsageLedger.cs` | Keeps the lifetime token count |
 | `Tracker.cs` | Finds chats, works out their state, estimates time left |
 | `Limits.cs` | Plan limits |
 | `AutoResume.cs` | Decides when a chat may continue after a limit |
@@ -109,8 +137,11 @@ These files are not a documented format, so a Claude Code update may break somet
 | `ClaudeCli.cs` | Finds and runs the official `claude` program |
 | `ViewModels.cs`, `MainWindow.xaml` | The window |
 
-`AgentTracker.exe --report out.txt` writes everything the tracker sees, and how accurate past estimates were.
-`AgentTracker.exe --shot out.png --demo` renders the window with made-up chats; add `--settings` for the settings panel.
+`AgentTracker.exe --report out.txt [days]` writes everything the tracker sees, and how accurate past estimates were.
+`AgentTracker.exe --shot out.png --demo` renders the window with made-up chats; add `--settings` or `--usage` for
+those panels, `--separate` for tabs and `--codex` for the Codex tab.
+
+[ZstdSharp](https://github.com/oleg-st/ZstdSharp) (MIT) reads the chats that Codex has compressed.
 
 ## License
 

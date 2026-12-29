@@ -10,10 +10,10 @@ public sealed record StepView(string Text, StepStatus Status, TimeSpan? Worked, 
 public sealed record PromptView(string Id, string Text, RunState State, double? Percent, TimeSpan? Eta,
     TimeSpan Worked, Tokens Used, DateTime Start, string? Activity, IReadOnlyList<StepView> Steps, string? Status = null);
 public sealed record ChatView(string Id, string Title, string Project, string? Model, long Context, RunState State,
-    DateTime LastActivity, IReadOnlyList<PromptView> Prompts);
-public sealed record Snapshot(IReadOnlyList<ChatView> Chats, Tokens Today, IReadOnlyList<LimitStop> Stops);
+    DateTime LastActivity, IReadOnlyList<PromptView> Prompts, Provider Provider = Provider.Claude);
+public sealed record Snapshot(IReadOnlyList<ChatView> Chats, IReadOnlyList<LimitStop> Stops, LimitsView? CodexLimits = null);
 
-/// <summary>Finds recent Claude Code chats on this computer and works out how far along each one is.</summary>
+/// <summary>Finds recent Claude Code and Codex chats on this computer and works out how far along each one is.</summary>
 public sealed class Tracker(AutoResume? resume = null)
 {
     private const int MaxChats = 20, MaxPrompts = 12;
@@ -23,12 +23,11 @@ public sealed class Tracker(AutoResume? resume = null)
     /// <summary>How many days of finished chats to list.</summary>
     public int Days { get; set; } = LeastDays;
 
-    private static readonly string Root = Path.Combine(
-        Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is { Length: > 0 } d ? d
-        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"));
+    private static readonly string Root = Calls.ClaudeRoot;
 
     private readonly Dictionary<string, Transcript> _open = [];
-    private DateTime _nextScan;
+    private DateTime _nextScan, _nextCodexScan;
+    private readonly CodexFinder _codex = new();
 
     private sealed record Live(string? Name, string? Status);
 
@@ -38,30 +37,39 @@ public sealed class Tracker(AutoResume? resume = null)
     {
         var live = ReadLive();
         if (DateTime.UtcNow >= _nextScan) { Discover(live); _nextScan = DateTime.UtcNow.AddSeconds(3); }
+        if (DateTime.UtcNow >= _nextCodexScan)
+        {
+            _codex.Discover(_open, DateTime.UtcNow.AddDays(-Math.Max(Days, LeastDays)));
+            _nextCodexScan = DateTime.UtcNow.AddSeconds(5);
+        }
 
         Parallel.ForEach(_open.Values, t =>
         {
             try { t.Poll(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            if (t.Provider == Provider.Codex) { if (t.TurnOpen && !_codex.StillRunning(t.LastActivity)) t.CloseStale(); return; }
             var status = live.GetValueOrDefault(t.SessionId)?.Status;
             // The status file and the transcript are written separately, so give them a moment to agree.
             if (t.TurnOpen && status is null or "idle" && DateTime.UtcNow - t.LastActivity > TimeSpan.FromSeconds(5))
                 t.CloseStale();
         });
 
+        var codex = _open.Values.OfType<CodexTranscript>().ToList();
+        _codex.Join(codex);
+
         var typical = TypicalStep(_open.Values);
-        List<ChatView> chats = [.. _open.Values.Where(t => t.Prompts.Count > 0)
+        List<ChatView> chats = [.. _open.Values.Where(t => t.Prompts.Count > 0 && t is not CodexTranscript { Parent: not null })
             .Select(t => View(t, live.GetValueOrDefault(t.SessionId), typical))
             .Where(c => c.State is not (RunState.Done or RunState.Stopped) || c.LastActivity.ToUniversalTime() > DateTime.UtcNow.AddDays(-Days))
-            .OrderBy(c => c.State switch { RunState.Working => 0, RunState.NeedsYou => 1, RunState.Limited => 2, _ => 3 })
-            .ThenByDescending(c => c.Prompts[0].State == RunState.Working ? c.Prompts[0].Start : c.LastActivity)
-            .Take(MaxChats)];
+            .OrderBy(Rank).ThenByDescending(Latest)
+            .GroupBy(c => c.Provider).SelectMany(g => g.Take(MaxChats))
+            .OrderBy(Rank).ThenByDescending(Latest)];
 
-        // A forked chat starts with a copy of the original's replies, so count each reply once.
-        var midnight = DateTime.Today.ToUniversalTime();
-        var today = _open.Values.SelectMany(t => t.Calls).Where(c => c.At >= midnight).DistinctBy(c => c.Id)
-            .Aggregate(default(Tokens), (sum, c) => sum + c.Used);
-        var stops = _open.Values.Where(t => t.Prompts.Count > 0).Select(t => Stop(t, live.GetValueOrDefault(t.SessionId))).OfType<LimitStop>().ToList();
-        return new(chats, today, stops);
+        // Only Claude Code can continue a chat by itself.
+        var stops = _open.Values.Where(t => t.Provider == Provider.Claude && t.Prompts.Count > 0).Select(t => Stop(t, live.GetValueOrDefault(t.SessionId))).OfType<LimitStop>().ToList();
+        return new(chats, stops, codex.Select(t => t.Limits).OfType<LimitsView>().MaxBy(l => l.AsOf));
+
+        static int Rank(ChatView c) => c.State switch { RunState.Working => 0, RunState.NeedsYou => 1, RunState.Limited => 2, _ => 3 };
+        static DateTime Latest(ChatView c) => c.Prompts[0].State == RunState.Working ? c.Prompts[0].Start : c.LastActivity;
     }
 
     private void Discover(Dictionary<string, Live> live)
@@ -150,12 +158,14 @@ public sealed class Tracker(AutoResume? resume = null)
                 state == RunState.Working && p.Steps.Count > 0 ? est.Remaining : null,
                 t.Worked(p.Start, end), t.Used(p.Start, end), p.Start.ToLocalTime(),
                 state is RunState.Working or RunState.NeedsYou && latest ? t.Activity : null, steps,
-                state == RunState.Limited && Stop(t, live) is { } stop ? resume?.Describe(stop) ?? "Limit reached" : null));
+                state != RunState.Limited ? null
+                    : t.Provider == Provider.Codex ? $"Resets {t.Limit!.Value.ResetsAt.ToLocalTime():ddd h:mm tt}"
+                    : Stop(t, live) is { } stop ? resume?.Describe(stop) ?? "Limit reached" : null));
         }
         var project = Path.GetFileName((t.Cwd ?? "").TrimEnd('\\', '/'));
         if (project.StartsWith("scratch-")) project = "No project";
-        return new ChatView(t.SessionId, live?.Name ?? t.Title ?? project, project, t.Model, t.Context, views[0].State,
-            t.LastActivity.ToLocalTime(), views);
+        return new ChatView(t.SessionId, live?.Name ?? t.Title ?? (t.Provider == Provider.Codex ? t.Prompts[0].Text : project), project, t.Model, t.Context, views[0].State,
+            t.LastActivity.ToLocalTime(), views, t.Provider);
     }
 
     /// <summary>How long a step usually takes, from every finished step in the recent chats.</summary>

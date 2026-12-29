@@ -41,7 +41,8 @@ public abstract class Vm : INotifyPropertyChanged
         < 1000 => n.ToString(),
         < 999_500 => $"{n / 1000.0:0}K",
         < 10_000_000 => (n / 1e6).ToString("0.0", CultureInfo.CurrentCulture) + "M",
-        _ => $"{n / 1e6:0}M"
+        < 1_000_000_000 => $"{n / 1e6:0}M",
+        _ => (n / 1e9).ToString("0.0", CultureInfo.CurrentCulture) + "B"
     };
 
     protected static string Rough(TimeSpan t) =>
@@ -118,6 +119,9 @@ public sealed class PromptVm(string id) : Vm
 
 public sealed class ChatVm(string id) : Vm
 {
+    private string _provider = "";
+    /// <summary>Who runs this chat, where the list mixes them.</summary>
+    public string Provider { get => _provider; set => Set(ref _provider, value); }
     public string Id { get; } = id;
     private string _title = "", _model = "", _project = "", _section = "", _earlierLabel = ""; private bool _showEarlier;
     private RunState _state;
@@ -142,9 +146,10 @@ public sealed class ChatVm(string id) : Vm
     }
 
     /// <summary>claude-opus-5-6 becomes Opus 5.6.</summary>
-    private static string ModelName(string? id)
+    public static string ModelName(string? id)
     {
         if (id is null) return "";
+        if (id.StartsWith("gpt-")) return "GPT-" + string.Join(" ", id[4..].Split('-').Select(w => w.Length == 0 ? w : char.ToUpper(w[0]) + w[1..]));
         var m = Regex.Match(id, @"^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)");
         return !m.Success ? id : char.ToUpper(m.Groups[1].Value[0]) + m.Groups[1].Value[1..] + " " + m.Groups[2].Value
             + (m.Groups[3].Success ? "." + m.Groups[3].Value : "");
@@ -172,8 +177,55 @@ public sealed class LimitVm(string label) : Vm
     }
 }
 
+/// <summary>One line of the token table.</summary>
+public sealed record UsageRow(string Name, string Input, string Output, string Cached, bool Strong = false);
+public sealed record UsageCard(string Name, string Total, string Since, IReadOnlyList<UsageRow> Periods, IReadOnlyList<UsageRow> Models);
+
 public sealed class MainVm : Vm
 {
+    private Snapshot? _chats; private LimitsView? _claudeLimits, _codexLimits; private IReadOnlyList<ProviderUsage>? _used;
+    private string _lifetime = "", _claudeTab = "Claude", _codexTab = "Codex", _usageNote = ""; private bool _showClaude = true, _separate;
+    private IReadOnlyList<UsageCard> _usageCards = [];
+    public string Lifetime { get => _lifetime; set => Set(ref _lifetime, value); }
+    public string ClaudeTab { get => _claudeTab; set => Set(ref _claudeTab, value); }
+    public string CodexTab { get => _codexTab; set => Set(ref _codexTab, value); }
+    public string UsageNote { get => _usageNote; set => Set(ref _usageNote, value); }
+    /// <summary>Off on the Codex tab, which hides what only works with Claude Code.</summary>
+    public bool ShowClaude { get => _showClaude; set => Set(ref _showClaude, value); }
+    public bool Separate { get => _separate; set => Set(ref _separate, value); }
+    public IReadOnlyList<UsageCard> UsageCards { get => _usageCards; set => Set(ref _usageCards, value); }
+
+    private bool Shows(Provider p) => !Settings.Separate || Settings.Tab == p;
+
+    /// <summary>Draws everything again after the person switched tabs or joined the lists.</summary>
+    public void Arrange()
+    {
+        Separate = Settings.Separate;
+        ShowClaude = Shows(Provider.Claude);
+        ShowLimits();
+        if (_chats != null) Update(_chats);
+        ShowUsage();
+    }
+
+    public void Update(IReadOnlyList<ProviderUsage> used, string? problem) { _used = used; UsageNote = problem ?? ""; ShowUsage(); }
+
+    private void ShowUsage()
+    {
+        if (_used is null) { Today = "Counting your tokens…"; Lifetime = ""; UsageNote = "Reading every chat on this PC. The first time can take a minute."; return; }
+        var shown = _used.Where(u => Shows(u.Provider)).ToList();
+        var today = shown.Aggregate(default(Tokens), (s, u) => s + u.Today);
+        var ever = shown.Aggregate(default(Tokens), (s, u) => s + u.Lifetime);
+        Today = $"Today {Count(today.Fresh)} tokens, plus {Count(today.Cached)} cached";
+        Lifetime = $"Lifetime {Count(ever.Fresh)} tokens, plus {Count(ever.Cached)} cached";
+        UsageCards = [.. shown.Select(u => new UsageCard(u.Provider.ToString(), Count(u.Lifetime.Fresh) + " tokens",
+            $"since {u.Since:MMM d, yyyy}, plus {Count(u.Lifetime.Cached)} read from cache",
+            [Row("Today", u.Today), Row("Last 7 days", u.Week), Row("Last 30 days", u.Month), Row("Lifetime", u.Lifetime, true)],
+            [.. u.Models.Select(m => Row(m.Model == "" ? "Unknown model" : ChatVm.ModelName(m.Model), m.Used))]))];
+        if (shown.Count == 0) UsageNote = "No token use found yet.";
+
+        static UsageRow Row(string name, Tokens t, bool strong = false) => new(name, Count(t.Input), Count(t.Output), Count(t.Cached), strong);
+    }
+
     private string _summary = "Reading your chats…", _empty = "", _today = "", _limitNote = "", _resumeNote = "", _sessionNote = ""; private bool _canSignIn, _autoResume, _keepSession;
     public string Summary { get => _summary; set => Set(ref _summary, value); }
     public string Empty { get => _empty; set => Set(ref _empty, value); }
@@ -194,11 +246,30 @@ public sealed class MainVm : Vm
     public required AppSettings Settings { get; init; }
     public string Version { get; } = $"Version {Updater.Current}";
     public ObservableCollection<LimitVm> Limits { get; } = [];
+    public ObservableCollection<LimitVm> CodexLimits { get; } = [];
+    private string _codexNote = "";
+    public string CodexNote { get => _codexNote; set => Set(ref _codexNote, value); }
     public ObservableCollection<ChatVm> Chats { get; } = [];
 
-    public void Update(LimitsView v)
+    public void Update(LimitsView v) { _claudeLimits = v; ShowLimits(); }
+
+    private void ShowLimits()
     {
-        Sync(Limits, v.Windows, (a, b) => a.Label == b.Label, b => new LimitVm(b.Label), (a, b) => a.Update(b));
+        // Codex notes its limits in its chats, so they are only as fresh as its last reply.
+        var codex = Shows(Provider.Codex) && _codexLimits is { } c ? [.. c.Windows.Where(w => w.ResetsAt > DateTime.UtcNow)] : new List<LimitView>();
+        bool both = !Settings.Separate && codex.Count > 0;
+        Show(CodexLimits, [.. codex.Select(w => both ? w with { Label = "Codex " + Lower(w.Label) } : w)]);
+        CodexNote = codex.Count > 0 && DateTime.UtcNow - _codexLimits!.AsOf > TimeSpan.FromMinutes(15)
+            ? $"Codex limits as of its last reply, {_codexLimits.AsOf!.Value.ToLocalTime():g}"
+            : codex.Count == 0 && Settings.Separate && Settings.Tab == Provider.Codex ? "Codex shows its limits after its next reply." : "";
+
+        if (_claudeLimits is not { } v) return;
+        Show(Limits, !Shows(Provider.Claude) ? [] : [.. v.Windows.Select(w => both ? w with { Label = "Claude " + Lower(w.Label) } : w)]);
+
+        static string Lower(string s) => char.ToLower(s[0]) + s[1..];
+        static void Show(ObservableCollection<LimitVm> list, IReadOnlyList<LimitView> data) =>
+            Sync(list, data, (a, b) => a.Label == b.Label, b => new LimitVm(b.Label), (a, b) => a.Update(b));
+
         CanSignIn = v.State == LimitState.SignInNeeded;
         bool stale = v.AsOf is { } at && DateTime.UtcNow - at > TimeSpan.FromMinutes(15);
         LimitNote = v switch
@@ -213,9 +284,19 @@ public sealed class MainVm : Vm
 
     public void Update(Snapshot snapshot)
     {
-        var data = snapshot.Chats;
-        Today = $"Today {Count(snapshot.Today.Fresh)} tokens, plus {Count(snapshot.Today.Cached)} cached";
-        Sync(Chats, data, (a, b) => a.Id == b.Id, b => new ChatVm(b.Id), (a, b) => a.Update(b));
+        _chats = snapshot;
+        _codexLimits = snapshot.CodexLimits;
+        ShowLimits();
+        var all = snapshot.Chats;
+        List<ChatView> data = [.. all.Where(c => Shows(c.Provider))];
+        bool mixed = !Settings.Separate && all.Any(c => c.Provider == Provider.Codex);
+        Sync(Chats, data, (a, b) => a.Id == b.Id, b => new ChatVm(b.Id), (a, b) => { a.Update(b); a.Provider = mixed ? b.Provider.ToString() : ""; });
+        ClaudeTab = Tab(Provider.Claude); CodexTab = Tab(Provider.Codex);
+        string Tab(Provider p)
+        {
+            int busy = all.Count(c => c.Provider == p && c.State == RunState.Working), asks = all.Count(c => c.Provider == p && c.State == RunState.NeedsYou);
+            return p + (busy > 0 ? $"  {busy} working" : asks > 0 ? $"  {asks} waiting" : "");
+        }
         string last = "";
         foreach (var c in Chats)
         {
@@ -223,9 +304,9 @@ public sealed class MainVm : Vm
             c.Section = s == last ? "" : s;
             last = s;
         }
-        int working = data.Count(c => c.State == RunState.Working), needs = data.Count(c => c.State == RunState.NeedsYou),
-            limited = data.Count(c => c.State == RunState.Limited);
+        int working = all.Count(c => c.State == RunState.Working), needs = all.Count(c => c.State == RunState.NeedsYou),
+            limited = all.Count(c => c.State == RunState.Limited);
         Summary = (working == 0 ? "Nothing running" : $"{working} working") + (needs == 0 ? "" : $", {needs} waiting for you") + (limited == 0 ? "" : $", {limited} at limit");
-        Empty = data.Count == 0 ? "No recent Claude Code chats. Start one and it shows up here." : "";
+        Empty = data.Count == 0 ? $"No recent {(!Settings.Separate ? "Claude Code or Codex" : Settings.Tab == Provider.Codex ? "Codex" : "Claude Code")} chats. Start one and it shows up here." : "";
     }
 }

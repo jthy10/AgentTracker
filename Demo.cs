@@ -6,6 +6,15 @@ public static class Demo
     public static LimitsView Limits => new(LimitState.Ok, DateTime.UtcNow,
         [new("5-hour limit", 46, DateTime.UtcNow.AddMinutes(133)), new("Weekly limit", 28, DateTime.UtcNow.AddHours(76))]);
 
+    public static IReadOnlyList<ProviderUsage> Used =>
+    [
+        new(Provider.Claude, new(2026, 3, 9), new(251_000, 77_900, 5_690_000), new(2_140_000, 688_000, 61_000_000), new(9_300_000, 2_900_000, 274_000_000),
+            new(48_200_000, 14_600_000, 1_420_000_000), [new("claude-opus-5-6", new(31_000_000, 9_800_000, 960_000_000)),
+            new("claude-sonnet-5-6", new(14_900_000, 4_300_000, 410_000_000)), new("claude-haiku-5-5", new(2_300_000, 500_000, 50_000_000))]),
+        new(Provider.Codex, new(2026, 6, 2), new(61_000, 12_000, 1_400_000), new(840_000, 190_000, 22_000_000), new(3_100_000, 720_000, 88_000_000),
+            new(11_400_000, 2_700_000, 310_000_000), [new("gpt-6.2-sol", new(8_300_000, 2_000_000, 226_000_000)), new("gpt-5.6-sol", new(3_100_000, 700_000, 84_000_000))])
+    ];
+
     public static Snapshot Chats
     {
         get
@@ -27,6 +36,15 @@ public static class Demo
                     ]),
                     new("1b", "How are saved cards stored today?", RunState.Done, 100, null, S(38), new(21_000, 1_400, 180_000), now.AddMinutes(-14), null, [])
                 ]),
+                new("5", "Inventory import", "warehouse", "gpt-6.2-sol", 72_000, RunState.Working, now,
+                [
+                    new("5a", "Import the supplier spreadsheet and flag rows that don't match", RunState.Working, 38, S(260), S(187),
+                        new(61_000, 12_000, 1_400_000), now.AddSeconds(-187), "Running a command",
+                    [
+                        Done("Read the spreadsheet format", 58, 16), new("Write the importer", StepStatus.Active, S(129), new(31_000, 8_000, 800_000), 0.5),
+                        Next("Check it against last month")
+                    ])
+                ], Provider.Codex),
                 new("2", "Slow search page", "docs-site", "claude-sonnet-5-6", 61_000, RunState.NeedsYou, now,
                 [
                     new("2a", "Search takes four seconds on mobile, find out why and fix it", RunState.NeedsYou, 50, null, S(171),
@@ -46,7 +64,7 @@ public static class Demo
                     new("4a", "Fix the login test that fails about one time in ten", RunState.Stopped, 66, null, S(312), new(52_000, 14_000, 1_100_000), now.AddHours(-3), null,
                         [Done("Reproduce the failure", 188, 40), Done("Wait for the session to load", 124, 26), Next("Run it 200 times")])
                 ])
-            ], new(251_000, 77_900, 5_690_000), []);
+            ], [], new(LimitState.Ok, DateTime.UtcNow, [new("5-hour limit", 12, DateTime.UtcNow.AddMinutes(201)), new("Weekly limit", 63, DateTime.UtcNow.AddHours(51))]));
         }
     }
 }
