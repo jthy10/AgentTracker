@@ -20,6 +20,8 @@ public sealed class Limits
         ? Path.Combine(d, ".claude.json")
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude.json");
 
+    public const string SessionLabel = "5-hour limit";
+
     private DateTime _next;
     private LimitState _state = LimitState.Checking;
     private LimitsView? _printed;
@@ -83,7 +85,7 @@ public sealed class Limits
 
     private static string Label(string printed) => printed switch
     {
-        "Current session" => "5-hour limit",
+        "Current session" => SessionLabel,
         "Current week (all models)" => "Weekly limit",
         _ => printed.Replace("Current week", "Weekly")
     };
@@ -122,7 +124,7 @@ public sealed class Limits
                 DateTime? resets = l.TryGetProperty("resets_at", out var r) && r.ValueKind == JsonValueKind.String
                     && r.TryGetDateTimeOffset(out var at) ? at.UtcDateTime : null;
                 var kind = l.GetProperty("kind").GetString() ?? "";
-                found.Add(new(kind switch { "session" => "5-hour limit", "weekly_all" => "Weekly limit",
+                found.Add(new(kind switch { "session" => SessionLabel, "weekly_all" => "Weekly limit",
                     _ => char.ToUpper(kind.FirstOrDefault('?')) + kind[Math.Min(1, kind.Length)..].Replace('_', ' ') },
                     l.GetProperty("percent").GetDouble(), resets));
             }

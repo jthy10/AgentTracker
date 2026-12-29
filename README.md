@@ -56,11 +56,30 @@ resets. It is off until you turn it on, and Agent Tracker has to stay open with 
 - Spending caps and usage credits are never touched. With usage credits on, Claude may carry on past a limit using
   credits, and then there is no stop to resume from.
 
+## Start a new 5-hour session after each reset
+
+A 5-hour session starts with your first message, not at a fixed time. Turn this on and Agent Tracker sends one tiny
+message whenever no session is running, so the clock is already ticking when you sit down and the next reset comes sooner.
+It is off until you turn it on, and Agent Tracker has to stay open with the PC awake.
+
+- The message goes to Haiku through `claude -p` with no tools and no project files, and isn't saved as a chat. It uses
+  about 1,000 tokens, up to five times a day, and counts toward your weekly limit.
+- It is sent only after a fresh check shows no session running. After a failure it waits 30 minutes.
+- It pauses when a weekly limit is nearly used up (98%), so it doesn't spend usage credits.
+- It gives you earlier resets, not a bigger weekly limit.
+
+## Updates
+
+Agent Tracker checks this repository's releases when it opens and every six hours. When there is a newer one, the button at
+the bottom changes to **Update** with "Update available" under it. Clicking it downloads the release, checks it against the
+SHA-256 that GitHub lists, replaces the program and reopens it. Nothing is installed until you click.
+
 ## Privacy
 
 Agent Tracker reads the files Claude Code already keeps in your user folder (`.claude` and `.claude.json`).
-It never changes them, never reads your login token, and makes no network requests of its own. The limits check and
-auto-resume run the official `claude` program, which contacts Anthropic as usual.
+It never changes them and never reads your login token. Its only network requests of its own go to GitHub, to look for and
+download updates, and carry nothing about you or your chats. The limits check,
+auto-resume and session starter run the official `claude` program, which contacts Anthropic as usual.
 
 These files are not a documented format, so a Claude Code update may break something. Please open an issue if it does.
 
@@ -73,6 +92,8 @@ These files are not a documented format, so a Claude Code update may break somet
 | `Tracker.cs` | Finds chats, works out their state, estimates time left |
 | `Limits.cs` | Plan limits |
 | `AutoResume.cs` | Decides when a chat may continue after a limit |
+| `SessionStarter.cs` | Decides when to start a new 5-hour session |
+| `Updater.cs` | Finds and installs new releases |
 | `ClaudeCli.cs` | Finds and runs the official `claude` program |
 | `ViewModels.cs`, `MainWindow.xaml` | The window |
 

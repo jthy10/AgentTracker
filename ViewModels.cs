@@ -174,7 +174,7 @@ public sealed class LimitVm(string label) : Vm
 
 public sealed class MainVm : Vm
 {
-    private string _summary = "Reading your chats…", _empty = "", _today = "", _limitNote = "", _resumeNote = ""; private bool _canSignIn, _autoResume;
+    private string _summary = "Reading your chats…", _empty = "", _today = "", _limitNote = "", _resumeNote = "", _sessionNote = ""; private bool _canSignIn, _autoResume, _keepSession;
     public string Summary { get => _summary; set => Set(ref _summary, value); }
     public string Empty { get => _empty; set => Set(ref _empty, value); }
     public string Today { get => _today; set => Set(ref _today, value); }
@@ -182,6 +182,13 @@ public sealed class MainVm : Vm
     public bool CanSignIn { get => _canSignIn; set => Set(ref _canSignIn, value); }
     public string ResumeNote { get => _resumeNote; set => Set(ref _resumeNote, value); }
     public bool AutoResume { get => _autoResume; set => Set(ref _autoResume, value); }
+    public bool KeepSession { get => _keepSession; set => Set(ref _keepSession, value); }
+    public string SessionNote { get => _sessionNote; set => Set(ref _sessionNote, value); }
+    private string _updateLabel = "Check for updates", _updateNote = ""; private bool _updateReady;
+    public string UpdateLabel { get => _updateLabel; set => Set(ref _updateLabel, value); }
+    public string UpdateNote { get => _updateNote; set => Set(ref _updateNote, value); }
+    public bool UpdateReady { get => _updateReady; set => Set(ref _updateReady, value); }
+    public string Version { get; } = $"Version {Updater.Current}";
     public ObservableCollection<LimitVm> Limits { get; } = [];
     public ObservableCollection<ChatVm> Chats { get; } = [];
 

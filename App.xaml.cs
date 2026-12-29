@@ -18,6 +18,9 @@ public partial class App : Application
         if (e.Args is ["--report", var report]) { File.WriteAllText(report, AgentTracker.Report.Build()); Shutdown(); return; }
         if (e.Args is ["--shot", var shot, ..]) { new MainWindow(shot, e.Args).Show(); return; }
 
+        if (Environment.ProcessPath is { } exe)
+            Updater.Finish(exe, e.Args is ["--updated", var old] && int.TryParse(old, out var id) ? id : null);
+
         _single = new Mutex(true, @"Local\AgentTracker", out var first);
         _show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\AgentTracker.Show");
         if (!first) { _show.Set(); Shutdown(); return; }

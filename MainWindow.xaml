@@ -47,6 +47,34 @@
       </Setter>
     </Style>
 
+    <!-- A check box drawn like the other flat buttons -->
+    <Style x:Key="Switch" TargetType="ToggleButton" BasedOn="{StaticResource Flat}">
+      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="HorizontalAlignment" Value="Left"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}"
+                    BorderThickness="1" BorderBrush="Transparent">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock x:Name="box" Text="&#xE739;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <ContentPresenter VerticalAlignment="Center"/>
+              </StackPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Hover}"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Working}"/></Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="box" Property="Text" Value="&#xE73A;"/>
+                <Setter TargetName="box" Property="Foreground" Value="{StaticResource Working}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <Style x:Key="Caption" TargetType="ButtonBase" BasedOn="{StaticResource Flat}">
       <Setter Property="Width" Value="34"/>
       <Setter Property="Height" Value="32"/>
@@ -244,7 +272,7 @@
   </Window.Resources>
 
   <Grid x:Name="Root" Background="{StaticResource Bg}">
-    <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+    <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <DockPanel Margin="18,0,10,0">
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
         <ToggleButton x:Name="Pin" Style="{StaticResource Caption}" Content="&#xE718;" Checked="PinChanged" Unchecked="PinChanged"
@@ -298,26 +326,15 @@
         <TextBlock Text="{Binding LimitNote}" Style="{StaticResource Muted}" TextWrapping="Wrap" VerticalAlignment="Center"/>
       </DockPanel>
       <TextBlock Text="{Binding Today}" Style="{StaticResource Muted}" ToolTip="All chats on this PC since midnight, subagents included"/>
-      <ToggleButton x:Name="ResumeSwitch" IsChecked="{Binding AutoResume}" Style="{StaticResource Flat}" Padding="8,4" Margin="-9,4,0,0" HorizontalAlignment="Left"
-                    AutomationProperties.Name="Continue chats when limits reset"
-                    ToolTip="Chats cut off by a usage limit continue in the background about three minutes after it resets. Keep this app open.">
-        <StackPanel Orientation="Horizontal">
-          <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0">
-            <TextBlock.Style>
-              <Style TargetType="TextBlock">
-                <Setter Property="Text" Value="&#xE739;"/>
-                <Style.Triggers>
-                  <DataTrigger Binding="{Binding AutoResume}" Value="True">
-                    <Setter Property="Text" Value="&#xE73A;"/>
-                    <Setter Property="Foreground" Value="{StaticResource Working}"/>
-                  </DataTrigger>
-                </Style.Triggers>
-              </Style>
-            </TextBlock.Style>
-          </TextBlock>
-          <TextBlock Text="Continue chats when limits reset" FontSize="12"/>
-        </StackPanel>
-      </ToggleButton>
+      <ToggleButton x:Name="ResumeSwitch" IsChecked="{Binding AutoResume}" Style="{StaticResource Switch}" Margin="-9,4,0,0"
+                    Content="Continue chats when limits reset" AutomationProperties.Name="Continue chats when limits reset"
+                    ToolTip="Chats cut off by a usage limit continue in the background about three minutes after it resets. Keep this app open."/>
+      <DockPanel Margin="-9,0,0,0">
+        <ToggleButton x:Name="SessionSwitch" IsChecked="{Binding KeepSession}" Style="{StaticResource Switch}"
+                      Content="Start a new 5-hour session after each reset" AutomationProperties.Name="Start a new 5-hour session after each reset"
+                      ToolTip="Sends one tiny message (about 1,000 tokens) whenever no session is running, so the next reset comes sooner. Keep this app open."/>
+        <TextBlock Text="{Binding SessionNote}" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="2,0,0,0" TextTrimming="CharacterEllipsis"/>
+      </DockPanel>
       <TextBlock Text="{Binding ResumeNote}" TextWrapping="Wrap" Margin="0,2,0,0">
         <TextBlock.Style>
           <Style TargetType="TextBlock" BasedOn="{StaticResource Muted}">
@@ -340,5 +357,39 @@
         <ItemsControl ItemsSource="{Binding Chats}" ItemTemplate="{StaticResource ChatCard}" Focusable="False" Margin="0,0,8,0"/>
       </StackPanel>
     </ScrollViewer>
+    <Border Grid.Row="3" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="18,8,18,10">
+      <StackPanel>
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Right" Text="{Binding Version}" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+          <Button x:Name="UpdateButton" Content="{Binding UpdateLabel}" Click="UpdateClick" Padding="12,4" HorizontalAlignment="Left" FontSize="12"
+                  AutomationProperties.Name="{Binding UpdateLabel}">
+            <Button.Style>
+              <Style TargetType="Button" BasedOn="{StaticResource Flat}">
+                <Setter Property="Background" Value="{StaticResource Hover}"/>
+                <Setter Property="Foreground" Value="{StaticResource Text}"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding UpdateReady}" Value="True">
+                    <Setter Property="Background" Value="{StaticResource Working}"/>
+                    <Setter Property="Foreground" Value="{StaticResource Bg}"/>
+                    <Setter Property="FontWeight" Value="SemiBold"/>
+                  </DataTrigger>
+                  <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+                </Style.Triggers>
+              </Style>
+            </Button.Style>
+          </Button>
+        </DockPanel>
+        <TextBlock Text="{Binding UpdateNote}" TextWrapping="Wrap" Margin="0,5,0,0" AutomationProperties.LiveSetting="Polite">
+          <TextBlock.Style>
+            <Style TargetType="TextBlock" BasedOn="{StaticResource Muted}">
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding UpdateNote}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                <DataTrigger Binding="{Binding UpdateReady}" Value="True"><Setter Property="Foreground" Value="{StaticResource Working}"/></DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </TextBlock.Style>
+        </TextBlock>
+      </StackPanel>
+    </Border>
   </Grid>
 </Window>

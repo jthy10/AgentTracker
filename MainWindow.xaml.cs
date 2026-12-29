@@ -18,6 +18,10 @@ public partial class MainWindow : Window
     private readonly bool _shotEarlier, _demo;
     private readonly Limits _limits = new();
     private readonly AutoResume _resume = new(Path.Combine(AppContext.BaseDirectory, "resume.json"));
+    private readonly SessionStarter _starter = new(Path.Combine(AppContext.BaseDirectory, "session.json"));
+    private LimitsView _latest = new(LimitState.Checking, null, []);
+    private Update? _update;
+    private bool _launching;
     private volatile IReadOnlyList<LimitStop> _stops = [];
 
     public MainWindow() : this(null, []) { }
@@ -29,14 +33,20 @@ public partial class MainWindow : Window
         (_shotEarlier, _demo) = (options.Contains("--earlier"), options.Contains("--demo"));
         DataContext = _vm;
         _vm.AutoResume = _resume.Enabled;
-        _vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(MainVm.AutoResume) && !_demo) { _resume.Enabled = _vm.AutoResume; _vm.ResumeNote = ""; } };
-        _vm.Update(new LimitsView(LimitState.Checking, null, []));
+        _vm.KeepSession = _starter.Enabled;
+        _vm.PropertyChanged += (_, e) =>
+        {
+            if (_demo) return;
+            if (e.PropertyName == nameof(MainVm.AutoResume)) { _resume.Enabled = _vm.AutoResume; ShowProblems(); }
+            if (e.PropertyName == nameof(MainVm.KeepSession)) { _starter.Enabled = _vm.KeepSession; ShowProblems(); }
+        };
+        _vm.Update(_latest);
         if (_shot is null) Restore();
         else { ShowActivated = false; ShowInTaskbar = false; WindowStartupLocation = WindowStartupLocation.Manual; Left = -4000; Height = 2600; }
         Loaded += async (_, _) =>
         {
             if (_demo) { _vm.Update(Demo.Limits); _vm.Update(Demo.Chats); if (_shot != null) await Shoot(); }
-            else await Task.WhenAll(Follow(), FollowLimits());
+            else await Task.WhenAll(Follow(), FollowLimits(), FollowUpdates());
         };
         Closing += (_, _) => { _stop.Cancel(); if (_shot is null) Save(); };
     }
@@ -70,22 +80,94 @@ public partial class MainWindow : Window
             while (true)
             {
                 var limits = await Task.Run(() => _limits.Refresh(_stop.Token), _stop.Token);
-                _vm.Update(limits);
+                _vm.Update(_latest = limits);
+                if (_shot is null)
+                {
+                    var move = _starter.Next(limits, DateTime.UtcNow);
+                    if (move == StarterMove.Start) await Launching(() => _starter.Start(_stop.Token));
+                    if (move != StarterMove.Wait) _limits.AskSoon();   // to see the limits as they are now
+                }
+                ShowProblems();
                 if (_shot is null && _resume.Due(_stops, DateTime.UtcNow) is { } due)
                 {
                     if (AutoResume.HasRoom(limits, due))
                     {
-                        await Task.Run(() => _resume.Resume(due, _stop.Token), _stop.Token);
+                        await Launching(() => _resume.Resume(due, _stop.Token));
                         await Task.Delay(15000, _stop.Token);   // one at a time, so several chats don't all start at once
                     }
                     else if (limits.State == LimitState.SignInNeeded) _vm.ResumeNote = "Sign in above so your chats can continue.";
                     else if (!(limits.AsOf > due.ResetsAt)) { _limits.AskSoon(); await Task.Delay(25000, _stop.Token); }
                 }
-                if (_resume.Problem is { } problem) _vm.ResumeNote = problem;
+                if (_resume.Problem != null) ShowProblems();
                 await Task.Delay(5000, _stop.Token);
             }
         }
         catch (OperationCanceledException) { }
+    }
+
+    /// <summary>Marks the moments when closing would cut off a chat that is just being started.</summary>
+    private async Task Launching(Func<Task> start)
+    {
+        _launching = true;
+        try { await Task.Run(start, _stop.Token); }
+        finally { _launching = false; }
+    }
+
+    private async Task FollowUpdates()
+    {
+        if (_shot != null) return;
+        try
+        {
+            while (true)
+            {
+                if (UpdateButton.IsEnabled) await CheckForUpdate(false);
+                await Task.Delay(TimeSpan.FromHours(6), _stop.Token);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task CheckForUpdate(bool asked)
+    {
+        try
+        {
+            _update = await Updater.Check(_stop.Token);
+            _vm.UpdateReady = _update != null;
+            _vm.UpdateLabel = _update is null ? "Check for updates" : $"Update to {_update.Version}";
+            _vm.UpdateNote = _update != null ? "Update available" : asked ? "You have the latest version" : "";
+        }
+        catch (Exception e) when (e is System.Net.Http.HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException or OperationCanceledException)
+        { if (asked) _vm.UpdateNote = "Couldn't reach GitHub. Try again later."; }
+    }
+
+    private async void UpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (_demo) return;
+        UpdateButton.IsEnabled = false;
+        try
+        {
+            if (_update is not { } update) { _vm.UpdateNote = "Checking…"; await CheckForUpdate(true); return; }
+            var exe = Environment.ProcessPath!;
+            _vm.UpdateNote = "Downloading…";
+            await Updater.Install(update, exe, new Progress<int>(p => { if (!UpdateButton.IsEnabled) _vm.UpdateNote = $"Downloading… {p}%"; }), _stop.Token);
+            while (_launching) await Task.Delay(200, _stop.Token);
+            Save();   // the new window opens where this one is
+            Updater.Restart(exe);
+            Close();
+        }
+        catch (Exception x) when (x is IOException or UnauthorizedAccessException or System.Net.Http.HttpRequestException or OperationCanceledException or System.ComponentModel.Win32Exception)
+        {
+            if (_stop.IsCancellationRequested) return;
+            await Task.Delay(100);   // lets the last progress report pass
+            _vm.UpdateNote = $"Couldn't update: {x.Message} You can download it from {Updater.Page}";
+        }
+        finally { UpdateButton.IsEnabled = true; }
+    }
+
+    private void ShowProblems()
+    {
+        _vm.ResumeNote = string.Join("\n", new[] { _resume.Problem, _starter.Problem }.Where(p => p != null));
+        _vm.SessionNote = _starter.Describe(_latest, DateTime.UtcNow);
     }
 
     private async void SignInClick(object sender, RoutedEventArgs e)
