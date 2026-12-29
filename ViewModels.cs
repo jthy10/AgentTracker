@@ -245,6 +245,8 @@ public sealed class MainVm : Vm
     public string CodexAccount { get => _codexAccount; set => Set(ref _codexAccount, value); }
     private string _accountNote = "", _logOutLabel = "Log out";
     public string AccountNote { get => _accountNote; set => Set(ref _accountNote, value); }
+    private string _codexLogOutLabel = "Log out";
+    public string CodexLogOutLabel { get => _codexLogOutLabel; set => Set(ref _codexLogOutLabel, value); }
     public string LogOutLabel { get => _logOutLabel; set => Set(ref _logOutLabel, value); }
     public required AppSettings Settings { get; init; }
     public string Version { get; } = $"Version {Updater.Current}";

@@ -307,7 +307,11 @@ public partial class MainWindow : Window
 
     private void DaysClick(object sender, RoutedEventArgs e) => _settings.Days = int.Parse((string)((RadioButton)sender).Tag);
 
-    private void CancelLogOut() { _vm.LogOutLabel = "Log out"; LogOutCancel.Visibility = Visibility.Collapsed; }
+    private void CancelLogOut()
+    {
+        _vm.LogOutLabel = _vm.CodexLogOutLabel = "Log out";
+        LogOutCancel.Visibility = CodexLogOutCancel.Visibility = Visibility.Collapsed;
+    }
     private void LogOutCancelClick(object sender, RoutedEventArgs e) { CancelLogOut(); _vm.AccountNote = ""; }
 
     private async void LogOutClick(object sender, RoutedEventArgs e)
@@ -315,6 +319,7 @@ public partial class MainWindow : Window
         if (_demo) return;
         if (LogOutCancel.Visibility != Visibility.Visible)
         {
+            CancelLogOut();   // only one question at a time
             LogOutCancel.Visibility = Visibility.Visible;
             _vm.LogOutLabel = "Yes, log out";
             _vm.AccountNote = "Log out of Claude Code on this PC? Chats running in a terminal or editor may stop until you sign in again.";
@@ -331,6 +336,29 @@ public partial class MainWindow : Window
             if (error is null) _vm.Update(_latest = new(LimitState.SignInNeeded, null, []));
         }
         finally { LogOutButton.IsEnabled = true; }
+    }
+
+    private async void CodexLogOutClick(object sender, RoutedEventArgs e)
+    {
+        if (_demo) return;
+        if (CodexLogOutCancel.Visibility != Visibility.Visible)
+        {
+            CancelLogOut();
+            CodexLogOutCancel.Visibility = Visibility.Visible;
+            _vm.CodexLogOutLabel = "Yes, log out";
+            _vm.AccountNote = "Log out of Codex on this PC? Its app, editor extension and terminal share this sign-in, so running chats may stop.";
+            return;
+        }
+        CancelLogOut();
+        CodexLogOutButton.IsEnabled = false;
+        _vm.AccountNote = "Logging out…";
+        try
+        {
+            var error = await Task.Run(() => CodexCli.SignOut(_stop.Token));
+            _vm.AccountNote = error is null ? "Logged out of Codex." : $"Couldn't log out: {error}";
+            await CheckCodexAccount();
+        }
+        finally { CodexLogOutButton.IsEnabled = true; }
     }
 
     private async Task Shoot()

@@ -44,7 +44,7 @@ Codex support reads the files in `.codex`, whichever Codex app wrote them. A few
 
 - Its limits are the ones Codex noted with its last reply, so they can be old if you use Codex elsewhere too.
 - Codex doesn't write down when it is waiting for your approval, so such a chat still shows as working.
-- Continuing after a limit, starting sessions and logging out are for Claude only.
+- Continuing after a limit and starting sessions are for Claude only.
 
 ## Lifetime token usage
 
@@ -101,8 +101,8 @@ The gear at the top opens the settings; the gear or Esc closes them.
 - **Finished chats:** list the last 24 hours, 2 days or 7 days.
 - **Updates:** turn the automatic check off. The button at the bottom still works.
 - **Accounts:** sign in to Claude or Codex, or switch accounts. The buttons open the official sign-in (`claude auth login`
-  or `codex login`) in your browser. You can also log out of Claude Code on this PC; it asks first, then runs the official
-  `claude auth logout`.
+  or `codex login`) in your browser. You can also log out of either one on this PC; it asks first, then runs the official
+  `claude auth logout` or `codex logout`.
 
 ## Updates
 
@@ -113,7 +113,7 @@ SHA-256 that GitHub lists, replaces the program and reopens it. Nothing is insta
 ## Privacy
 
 Agent Tracker reads the files Claude Code and Codex already keep in your user folder (`.claude`, `.claude.json` and `.codex`).
-It never changes them itself and never reads your login token. **Log out** asks the official `claude` program to remove your sign-in, and signing in happens in the official `claude` and `codex` programs. Its only network requests of its own go to GitHub, to look for and
+It never changes them itself and never reads your login token. **Log out** asks the official `claude` or `codex` program to remove your sign-in, and signing in happens in those programs too. Its only network requests of its own go to GitHub, to look for and
 download updates, and carry nothing about you or your chats. The limits check,
 auto-resume and session starter run the official `claude` program, which contacts Anthropic as usual.
 

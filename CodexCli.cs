@@ -36,6 +36,19 @@ public static class CodexCli
             or System.ComponentModel.Win32Exception or OperationCanceledException) { return null; }
     }
 
+    /// <summary>Signs Codex on this PC out through the official program. Returns what went wrong, or null.</summary>
+    public static async Task<string?> SignOut(CancellationToken stop)
+    {
+        if (Find() is not { } exe) return "Codex wasn't found.";
+        try
+        {
+            var (code, output) = await ClaudeCli.Run(exe, Path.GetTempPath(), stop, "logout");
+            return code == 0 ? null : output.Trim().Split('\n')[^1].Trim();   // warnings come before the reason
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException
+            or System.ComponentModel.Win32Exception or OperationCanceledException) { return e.Message; }
+    }
+
     /// <summary>Opens the official sign-in in its own window; the person completes it there. Null when it can't be opened.</summary>
     public static Process? OpenSignIn() => ClaudeCli.OpenWindow(Find(), "login");
 }
