@@ -240,6 +240,9 @@ public sealed class MainVm : Vm
     public string UpdateLabel { get => _updateLabel; set => Set(ref _updateLabel, value); }
     public string UpdateNote { get => _updateNote; set => Set(ref _updateNote, value); }
     public bool UpdateReady { get => _updateReady; set => Set(ref _updateReady, value); }
+    private string _claudeAccount = "", _codexAccount = "";
+    public string ClaudeAccount { get => _claudeAccount; set => Set(ref _claudeAccount, value); }
+    public string CodexAccount { get => _codexAccount; set => Set(ref _codexAccount, value); }
     private string _accountNote = "", _logOutLabel = "Log out";
     public string AccountNote { get => _accountNote; set => Set(ref _accountNote, value); }
     public string LogOutLabel { get => _logOutLabel; set => Set(ref _logOutLabel, value); }
@@ -271,6 +274,7 @@ public sealed class MainVm : Vm
             Sync(list, data, (a, b) => a.Label == b.Label, b => new LimitVm(b.Label), (a, b) => a.Update(b));
 
         CanSignIn = v.State == LimitState.SignInNeeded;
+        ClaudeAccount = v.State switch { LimitState.Ok => "Signed in", LimitState.SignInNeeded => "Not signed in", _ => "" };
         bool stale = v.AsOf is { } at && DateTime.UtcNow - at > TimeSpan.FromMinutes(15);
         LimitNote = v switch
         {

@@ -27,6 +27,14 @@ public static class ClaudeCli
         finally { if (!p.HasExited) p.Kill(true); }
     }
 
+    /// <summary>Starts a program in a window of its own. Null when it is missing or can't be started.</summary>
+    public static Process? OpenWindow(string? exe, string args)
+    {
+        if (exe is null) return null;
+        try { return Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = true, WorkingDirectory = Path.GetTempPath() }); }
+        catch (System.ComponentModel.Win32Exception) { return null; }
+    }
+
     public static string? Find()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);

@@ -205,14 +205,44 @@ public partial class MainWindow : Window
 
     private async void SignInClick(object sender, RoutedEventArgs e)
     {
-        if (!Limits.OpenSignIn()) { _vm.LimitNote = _vm.AccountNote = "Couldn't open the sign-in. Run \"claude auth login\" in a terminal."; return; }
-        _vm.AccountNote = "";
-        // Look again now and then while the person signs in, rather than waiting for the next regular check.
-        for (int i = 0; i < 12 && _vm.CanSignIn && !_stop.IsCancellationRequested; i++)
+        if (_demo) return;
+        if (!await SignIn(Provider.Claude, Limits.OpenSignIn))
+            _vm.LimitNote = _vm.AccountNote = "Couldn't open the sign-in. Run \"claude auth login\" in a terminal.";
+        _limits.AskSoon();
+    }
+
+    private async void CodexSignInClick(object sender, RoutedEventArgs e)
+    {
+        if (_demo) return;
+        if (!await SignIn(Provider.Codex, CodexCli.OpenSignIn))
+            _vm.AccountNote = "Couldn't open the sign-in. Install Codex, or run \"codex login\" in a terminal.";
+        await CheckCodexAccount();
+    }
+
+    private readonly HashSet<Provider> _signingIn = [];
+
+    /// <summary>Opens the official sign-in and waits until its window closes. False when it couldn't be opened.</summary>
+    private async Task<bool> SignIn(Provider who, Func<System.Diagnostics.Process?> open)
+    {
+        if (!_signingIn.Add(who)) { _vm.AccountNote = $"The {who} sign-in window is already open."; return true; }
+        try
         {
-            await Task.Delay(15000);
-            _limits.AskSoon();
+            CancelLogOut();
+            using var window = await Task.Run(open);
+            if (window is null) return false;
+            var note = _vm.AccountNote = $"Finish signing in to {who} in your browser. Close the sign-in window to cancel.";
+            await window.WaitForExitAsync(_stop.Token);
+            if (_vm.AccountNote == note) _vm.AccountNote = "";
+            return true;
         }
+        catch (OperationCanceledException) { return true; }
+        finally { _signingIn.Remove(who); }
+    }
+
+    private async Task CheckCodexAccount()
+    {
+        var on = await Task.Run(() => CodexCli.SignedIn(_stop.Token));
+        _vm.CodexAccount = on switch { true => "Signed in", false => "Not signed in", _ => "" };
     }
 
     /// <summary>Gets the person's attention when a chat stops working, if they asked for that.</summary>
@@ -230,7 +260,7 @@ public partial class MainWindow : Window
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool FlashWindow(IntPtr window, bool invert);
 
-    private void GearChanged(object sender, RoutedEventArgs e)
+    private async void GearChanged(object sender, RoutedEventArgs e)
     {
         var open = Gear.IsChecked == true;
         if (open) UsageOpen.IsChecked = false;
@@ -238,6 +268,8 @@ public partial class MainWindow : Window
         if (open) Gear.SetResourceReference(ForegroundProperty, "Working"); else Gear.ClearValue(ForegroundProperty);
         CancelLogOut();
         _vm.AccountNote = "";
+        if (!open) return;
+        if (_demo) _vm.CodexAccount = "Signed in"; else await CheckCodexAccount();
     }
 
     private void UsageOpenChanged(object sender, RoutedEventArgs e)
@@ -304,6 +336,7 @@ public partial class MainWindow : Window
     private async Task Shoot()
     {
         if (!_demo) await _counted.Task;
+        for (int i = 0; i < 40 && Gear.IsChecked == true && _vm.CodexAccount == ""; i++) await Task.Delay(250);
         for (int i = 0; i < 40 && !_demo && _vm.LimitNote.StartsWith("Checking"); i++) await Task.Delay(250);
         if (_shotEarlier) foreach (var c in _vm.Chats.Where(c => c.Earlier.Count > 0)) c.ShowEarlier = true;
         await Task.Delay(1200);

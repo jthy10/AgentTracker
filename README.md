@@ -100,7 +100,8 @@ The gear at the top opens the settings; the gear or Esc closes them.
 - **Alerts:** flash the taskbar button or play a sound when a chat finishes, needs you or hits a limit. Both start off.
 - **Finished chats:** list the last 24 hours, 2 days or 7 days.
 - **Updates:** turn the automatic check off. The button at the bottom still works.
-- **Claude account:** log out of Claude Code on this PC, or sign in again. It asks first, then runs the official
+- **Accounts:** sign in to Claude or Codex, or switch accounts. The buttons open the official sign-in (`claude auth login`
+  or `codex login`) in your browser. You can also log out of Claude Code on this PC; it asks first, then runs the official
   `claude auth logout`.
 
 ## Updates
@@ -112,7 +113,7 @@ SHA-256 that GitHub lists, replaces the program and reopens it. Nothing is insta
 ## Privacy
 
 Agent Tracker reads the files Claude Code and Codex already keep in your user folder (`.claude`, `.claude.json` and `.codex`).
-It never changes them itself and never reads your login token. **Log out** asks the official `claude` program to remove your sign-in. Its only network requests of its own go to GitHub, to look for and
+It never changes them itself and never reads your login token. **Log out** asks the official `claude` program to remove your sign-in, and signing in happens in the official `claude` and `codex` programs. Its only network requests of its own go to GitHub, to look for and
 download updates, and carry nothing about you or your chats. The limits check,
 auto-resume and session starter run the official `claude` program, which contacts Anthropic as usual.
 
@@ -135,6 +136,7 @@ These files are not a documented format, so a Claude Code update may break somet
 | `Settings.cs` | The choices in the settings panel |
 | `Updater.cs` | Finds and installs new releases |
 | `ClaudeCli.cs` | Finds and runs the official `claude` program |
+| `CodexCli.cs` | The same for the official `codex` program |
 | `ViewModels.cs`, `MainWindow.xaml` | The window |
 
 `AgentTracker.exe --report out.txt [days]` writes everything the tracker sees, and how accurate past estimates were.

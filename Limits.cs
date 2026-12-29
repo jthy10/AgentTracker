@@ -154,11 +154,6 @@ public sealed class Limits
             or UnauthorizedAccessException or FormatException) { return null; }
     }
 
-    /// <summary>Opens the official sign-in in its own window; the person completes it there.</summary>
-    public static bool OpenSignIn()
-    {
-        if (ClaudeCli.Find() is not { } exe) return false;
-        try { Process.Start(new ProcessStartInfo(exe, "auth login") { UseShellExecute = true })?.Dispose(); return true; }
-        catch (System.ComponentModel.Win32Exception) { return false; }
-    }
+    /// <summary>Opens the official sign-in in its own window; the person completes it there. Null when it can't be opened.</summary>
+    public static Process? OpenSignIn() => ClaudeCli.OpenWindow(ClaudeCli.Find(), "auth login");
 }

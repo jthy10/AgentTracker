@@ -482,8 +482,17 @@
             </Style>
           </TextBlock.Style>
         </TextBlock>
-        <TextBlock Text="Claude account" FontWeight="SemiBold" Margin="0,14,0,4"/>
+        <TextBlock Text="Accounts" FontWeight="SemiBold" Margin="0,14,0,4"/>
         <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+          <Button Content="Sign in to Claude" Click="SignInClick" MinWidth="124" Padding="12,4" Margin="0,0,8,0" FontSize="12"
+                  ToolTip="Opens the official Claude sign-in in your browser. Also use this to switch accounts.">
+            <Button.Style>
+              <Style TargetType="Button" BasedOn="{StaticResource Flat}">
+                <Setter Property="Background" Value="{StaticResource Hover}"/>
+                <Setter Property="Foreground" Value="{StaticResource Text}"/>
+              </Style>
+            </Button.Style>
+          </Button>
           <Button x:Name="LogOutButton" Content="{Binding LogOutLabel}" Click="LogOutClick" Padding="12,4" Margin="0,0,8,0" FontSize="12">
             <Button.Style>
               <Style TargetType="Button" BasedOn="{StaticResource Flat}">
@@ -507,18 +516,19 @@
               </Style>
             </Button.Style>
           </Button>
-          <Button x:Name="SettingsSignIn" Content="Sign in" Click="SignInClick" Padding="12,4" Margin="0,0,8,0" FontSize="12">
+          <TextBlock Text="{Binding ClaudeAccount}" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="2,0,0,0"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+          <Button Content="Sign in to Codex" Click="CodexSignInClick" MinWidth="124" Padding="12,4" Margin="0,0,8,0" FontSize="12"
+                  ToolTip="Opens the official Codex sign-in in your browser. Also use this to switch accounts.">
             <Button.Style>
               <Style TargetType="Button" BasedOn="{StaticResource Flat}">
                 <Setter Property="Background" Value="{StaticResource Hover}"/>
                 <Setter Property="Foreground" Value="{StaticResource Text}"/>
-                <Style.Triggers>
-                  <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
-                  <DataTrigger Binding="{Binding CanSignIn}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
-                </Style.Triggers>
               </Style>
             </Button.Style>
           </Button>
+          <TextBlock Text="{Binding CodexAccount}" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="2,0,0,0"/>
         </StackPanel>
         <TextBlock Text="{Binding AccountNote}" TextWrapping="Wrap" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite">
           <TextBlock.Style>
