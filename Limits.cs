@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.IO;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -13,9 +12,9 @@ public sealed record LimitsView(LimitState State, DateTime? AsOf, IReadOnlyList<
 /// Plan limits (5-hour, weekly). The official claude program is asked for its own usage report every few
 /// minutes and the result is read from the copy it keeps. This app never reads or sends a login token.
 /// </summary>
-public sealed class Limits
+public sealed partial class Limits
 {
-    private static readonly TimeSpan Every = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan Every = TimeSpan.FromMinutes(5), Idle = TimeSpan.FromMinutes(15);
     private static readonly string StateFile = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is { Length: > 0 } d
         ? Path.Combine(d, ".claude.json")
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude.json");
@@ -29,6 +28,12 @@ public sealed class Limits
 
     /// <summary>Why the last check failed, for the developer report.</summary>
     public string? Problem { get; private set; }
+
+    /// <summary>
+    /// Whether a chat has worked since the last check. Starting claude is by far the most work this app causes, and
+    /// without a chat the limits hardly move, so then it is asked less often.
+    /// </summary>
+    public bool Busy { get; set; } = true;
 
     /// <summary>Makes the next <see cref="Refresh"/> ask again right away.</summary>
     public void AskSoon() => _next = default;
@@ -55,7 +60,8 @@ public sealed class Limits
     {
         if (DateTime.UtcNow >= _next)
         {
-            _next = DateTime.UtcNow + Every;
+            _next = DateTime.UtcNow + (Busy ? Every : Idle);
+            Busy = false;
             _state = await Ask(stop);
         }
         var cached = ReadCache() is { } c && c.AsOf > _ignoreBefore ? c : null;
@@ -78,7 +84,7 @@ public sealed class Limits
             if (ReadCache()?.AsOf >= asked) return LimitState.Ok;
 
             // Some versions only print the limits and leave the cached copy alone.
-            var lines = Regex.Matches(text, @"^\W*(?<l>[^:\n]+):\s*(?<p>\d+(\.\d+)?)% used(?:.*?resets (?<r>[^(\n]+?)\s*(?:\((?<z>[^)\n]+)\))?\s*$)?", RegexOptions.Multiline)
+            var lines = Printed().Matches(text)
                 .Select(m => new LimitView(Label(m.Groups["l"].Value.Trim()),
                     double.Parse(m.Groups["p"].Value, System.Globalization.CultureInfo.InvariantCulture),
                     ResetTime(m.Groups["r"].Value, m.Groups["z"].Value, DateTime.UtcNow))).ToList();
@@ -103,6 +109,9 @@ public sealed class Limits
     private static async Task<string> Ask(string exe, CancellationToken stop, params string[] args) =>
         (await ClaudeCli.Run(exe, Path.GetTempPath(), stop, args)).Output;
 
+    [GeneratedRegex(@"^\W*(?<l>[^:\n]+):\s*(?<p>\d+(\.\d+)?)% used(?:.*?resets (?<r>[^(\n]+?)\s*(?:\((?<z>[^)\n]+)\))?\s*$)?", RegexOptions.Multiline)]
+    private static partial Regex Printed();
+
     private static string Label(string printed) => printed switch
     {
         "Current session" => SessionLabel,
@@ -118,7 +127,7 @@ public sealed class Limits
     {
         string[] dated = ["MMM d, h:mmtt", "MMM d, htt"], timeOnly = ["h:mmtt", "htt"];
         var inv = System.Globalization.CultureInfo.InvariantCulture;
-        if (!TimeZoneInfo.TryFindSystemTimeZoneById(zone, out var tz)) tz = TimeZoneInfo.Local;
+        var tz = Zone(zone);
         var from = TimeZoneInfo.ConvertTimeFromUtc(after, tz);
         DateTime at;
         if (DateTime.TryParseExact($"{from.Year} {text.Trim()}", [.. dated.Select(f => "yyyy " + f)], inv, default, out at))
@@ -130,7 +139,45 @@ public sealed class Limits
         catch (ArgumentException) { return null; }   // a time skipped by daylight saving
     }
 
-    private static LimitsView? ReadCache()
+    /// <summary>The zone with this name, which Claude Code writes the way "America/Denver" does, or else this PC's own.</summary>
+    private static unsafe TimeZoneInfo Zone(string name)
+    {
+        if (TimeZoneInfo.TryFindSystemTimeZoneById(name, out var tz)) return tz;
+        try
+        {
+            // Windows' own names differ, and its ICU library knows both. It is large, so it is only asked here.
+            var windows = stackalloc char[128];
+            int error = 0, n;
+            fixed (char* p = name) n = GetWindowsTimeZoneID(p, name.Length, windows, 128, &error);
+            if (error <= 0 && n is > 0 and < 128 && TimeZoneInfo.TryFindSystemTimeZoneById(new string(windows, 0, n), out tz)) return tz;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
+        return TimeZoneInfo.Local;
+    }
+
+    [System.Runtime.InteropServices.LibraryImport("icu.dll", EntryPoint = "ucal_getWindowsTimeZoneID")]
+    private static unsafe partial int GetWindowsTimeZoneID(char* id, int length, char* result, int capacity, int* error);
+
+    private (DateTime Written, long Length) _cacheSeen;
+    private LimitsView? _cache;
+
+    private LimitsView? ReadCache()
+    {
+        try
+        {
+            var file = new FileInfo(StateFile);
+            if (!file.Exists) return null;
+            var now = (file.LastWriteTimeUtc, file.Length);
+            if (now == _cacheSeen) return _cache;
+            _cache = ParseCache();
+            // Caught while it was being written: look again next time.
+            _cacheSeen = _cache is null ? default : now;
+            return _cache;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static LimitsView? ParseCache()
     {
         try
         {

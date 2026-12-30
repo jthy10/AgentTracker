@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.IO;
-using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -15,23 +13,19 @@ public sealed class Updater
     private const string Downloads = "https://github.com/jthy10/AgentTracker/releases/download/";
     public const string Page = "https://github.com/jthy10/AgentTracker/releases/latest";
 
-    private static readonly HttpClient Http = MakeClient();
-    private static HttpClient MakeClient()
-    {
-        var c = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("AgentTracker");   // GitHub refuses requests without one
-        return c;
-    }
-
     public static Version Current { get; } = Three(typeof(Updater).Assembly.GetName().Version!);
     private static Version Three(Version v) => new(v.Major, v.Minor, Math.Max(0, v.Build));
 
     /// <summary>The latest release if it is newer than this program, otherwise null. Throws when GitHub can't be read.</summary>
     public static async Task<Update?> Check(CancellationToken stop)
     {
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        limit.CancelAfter(TimeSpan.FromSeconds(20));
-        return Newer(await Http.GetStringAsync(Latest, limit.Token), Current);
+        return Newer(await Task.Run(() =>
+        {
+            using var r = new Web(Latest, TimeSpan.FromSeconds(20));
+            using var all = new MemoryStream();
+            r.CopyTo(all, null, stop);
+            return System.Text.Encoding.UTF8.GetString(all.GetBuffer(), 0, (int)all.Length);
+        }, stop), Current);
     }
 
     public static Update? Newer(string json, Version current)
@@ -55,24 +49,12 @@ public sealed class Updater
         var fresh = exe + ".download";
         try
         {
-            using (var r = await Http.GetAsync(u.Url, HttpCompletionOption.ResponseHeadersRead, stop))
+            await Task.Run(() =>
             {
-                r.EnsureSuccessStatusCode();
-                await using var from = await r.Content.ReadAsStreamAsync(stop);
-                await using var to = File.Create(fresh);
-                var buffer = new byte[1 << 17];
-                long done = 0, total = r.Content.Headers.ContentLength ?? 0;
-                while (true)
-                {
-                    using var stalled = CancellationTokenSource.CreateLinkedTokenSource(stop);
-                    stalled.CancelAfter(TimeSpan.FromSeconds(30));
-                    var n = await from.ReadAsync(buffer, stalled.Token);
-                    if (n == 0) break;
-                    await to.WriteAsync(buffer.AsMemory(0, n), stop);
-                    done += n;
-                    if (total > 0) percent.Report((int)(done * 100 / total));
-                }
-            }
+                using var r = new Web(u.Url, TimeSpan.FromSeconds(30));
+                using var to = File.Create(fresh);
+                r.CopyTo(to, percent, stop);
+            }, stop);
             await using (var f = File.OpenRead(fresh))
                 if (!Convert.ToHexString(await SHA256.HashDataAsync(f, stop)).Equals(u.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new IOException("The download didn't match the release.");

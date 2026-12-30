@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.IO;
 using System.Text.Json;
 
 namespace AgentTracker;
@@ -11,6 +10,10 @@ public sealed class CodexFinder
     private readonly Dictionary<string, string> _names = [];
     private JsonlTail? _index;
     private DateTime? _runningSince;
+    private DateTime _nextLook;
+
+    /// <summary>Goes up with every name that was read.</summary>
+    public int Names { get; private set; }
 
     /// <summary>Adds recently used chats to the open ones and drops those that have become old.</summary>
     public void Discover(Dictionary<string, Transcript> open, DateTime cutoff)
@@ -20,9 +23,11 @@ public sealed class CodexFinder
         {
             try
             {
-                using var fs = JsonlTail.Open(f);
-                if (!_seen.TryGetValue(f, out var s) || s.Length != fs.Length)
+                if (!_seen.TryGetValue(f, out var s) || s.Length != new FileInfo(f).Length)
+                {
+                    using var fs = JsonlTail.Open(f);
                     _seen[f] = s = (fs.Length, CodexTranscript.LastWritten(fs) ?? File.GetLastWriteTimeUtc(f));
+                }
                 if (s.Last > cutoff) open.TryAdd(f, new CodexTranscript(f)); else open.Remove(f);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
@@ -30,7 +35,6 @@ public sealed class CodexFinder
         foreach (var gone in _seen.Keys.Where(f => !files.Contains(f)).ToList()) { _seen.Remove(gone); open.Remove(gone); }
 
         ReadNames();
-        _runningSince = RunningSince();
     }
 
     private void ReadNames()
@@ -41,7 +45,7 @@ public sealed class CodexFinder
         {
             (_index ??= new(file)).Poll(_ => true, o =>
             {
-                if (Calls.Str(o, "id") is { } id && Calls.Str(o, "thread_name") is { Length: > 0 } name) _names[id] = name;
+                if (Calls.Str(o, "id") is { } id && Calls.Str(o, "thread_name") is { Length: > 0 } name) { _names[id] = name; Names++; }
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
@@ -63,8 +67,12 @@ public sealed class CodexFinder
     /// Codex doesn't say which chats are live, so a turn without an end counts as running while a Codex process from
     /// before its last record is still there, for up to six hours of silence.
     /// </summary>
-    public bool StillRunning(DateTime lastActivity) =>
-        _runningSince is { } at && at <= lastActivity && DateTime.UtcNow - lastActivity < TimeSpan.FromHours(6);
+    public bool StillRunning(DateTime lastActivity)
+    {
+        // Listing every process is slow, so it is only done while a chat depends on it.
+        if (DateTime.UtcNow >= _nextLook) { _runningSince = RunningSince(); _nextLook = DateTime.UtcNow.AddSeconds(5); }
+        return _runningSince is { } at && at <= lastActivity && DateTime.UtcNow - lastActivity < TimeSpan.FromHours(6);
+    }
 
     /// <summary>Names the chats, and counts what subagents and automatic reviews used under the chat they work for.</summary>
     public void Join(IReadOnlyList<CodexTranscript> all)

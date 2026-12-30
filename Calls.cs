@@ -1,5 +1,6 @@
 using System.Globalization;
-using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace AgentTracker;
@@ -22,6 +23,14 @@ public static class Calls
         new[] { "sessions", "archived_sessions" }.Select(d => Path.Combine(CodexRoot, d)).Where(Directory.Exists)
             .SelectMany(d => Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories))
             .Where(f => f.EndsWith(ending, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>A short stand-in for a reply's id, so the ids themselves needn't be kept. The usage log uses it too.</summary>
+    public static ulong Key(Provider provider, string id)
+    {
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(Encoding.UTF8.GetBytes($"{provider} {id}"), hash);
+        return BitConverter.ToUInt64(hash);
+    }
 
     public static bool ClaudeWanted(ReadOnlySpan<byte> line) => line.IndexOf("\"type\":\"assistant\""u8) >= 0;
 

@@ -1,4 +1,3 @@
-using System.IO;
 using System.Text.Json;
 
 namespace AgentTracker;
@@ -17,11 +16,9 @@ public sealed class SessionStarter
     private static readonly TimeSpan Fresh = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan TimeToShow = TimeSpan.FromMinutes(3);
 
-    private sealed record Saved(bool Enabled, DateTime LastTry, bool Ok);
-
     private readonly string _file;
     private readonly Func<CancellationToken, Task<string?>> _send;
-    private Saved _s = new(false, default, true);
+    private SessionSaved _s = new(false, default, true);
     private DateTime _checked;
 
     /// <param name="send">Sends the message; returns what went wrong, or null.</param>
@@ -29,7 +26,7 @@ public sealed class SessionStarter
     {
         _file = file;
         _send = send ?? Send;
-        try { _s = JsonSerializer.Deserialize<Saved>(File.ReadAllText(file)) ?? _s; }
+        try { _s = JsonSerializer.Deserialize(File.ReadAllText(file), Json.Default.SessionSaved) ?? _s; }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
     }
 
@@ -92,7 +89,7 @@ public sealed class SessionStarter
 
     private bool Save()
     {
-        try { File.WriteAllText(_file, JsonSerializer.Serialize(_s)); return true; }
+        try { File.WriteAllText(_file, JsonSerializer.Serialize(_s, Json.Default.SessionSaved)); return true; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 

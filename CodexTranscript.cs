@@ -1,4 +1,3 @@
-using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -6,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace AgentTracker;
 
 /// <summary>What one Codex chat has done so far, worked out from its session file.</summary>
-public sealed class CodexTranscript(string path) : Transcript(path)
+public sealed partial class CodexTranscript(string path) : Transcript(path)
 {
     private readonly JsonlTail _tail = new(path);
     private CodexCalls _reader = new();
@@ -19,11 +18,16 @@ public sealed class CodexTranscript(string path) : Transcript(path)
     public LimitsView? Limits { get; private set; }
     private bool _limitReached;
 
-    public override void Poll() => _tail.Poll(Wanted, Row, () =>
+    public override void Poll()
+    {
+        if (_tail.Poll(Wanted, Row, Restart)) Version++;
+    }
+
+    private void Restart()
     {
         Reset();
         (_reader, _described, Parent, Limits, _limitReached) = (new(), false, null, null, false);
-    });
+    }
 
     private static bool Wanted(ReadOnlySpan<byte> line)
     {
@@ -100,7 +104,7 @@ public sealed class CodexTranscript(string path) : Transcript(path)
     private void Asked(string? id, string text, DateTime ts)
     {
         // Codex puts a list of attached files in front of what the person wrote.
-        var own = Regex.Match(text, @"^\s*# Files .*?^## My request[^\n]*\n(.*)", RegexOptions.Singleline | RegexOptions.Multiline);
+        var own = OwnWords().Match(text);
         text = Clean(own.Success ? own.Groups[1].Value is var t && string.IsNullOrWhiteSpace(t) ? "[pasted text]" : t : text);
         // Some versions write a message down in both the old and the new way.
         if (Prompts.Count > 0 && Prompts[^1].Text == text && ts - Prompts[^1].Start < TimeSpan.FromSeconds(3)) return;
@@ -112,7 +116,7 @@ public sealed class CodexTranscript(string path) : Transcript(path)
     {
         if (!TurnOpen) Begin(ts);
         var code = Str(p, "input") ?? "";   // newer versions call their tools from a short script
-        var used = name == "exec" ? Regex.Matches(code, @"\btools\.(\w+)").Select(m => m.Groups[1].Value).ToList() : [name];
+        var used = name == "exec" ? ToolName().Matches(code).Select(m => m.Groups[1].Value).ToList() : [name];
         if (used.Contains("update_plan") && Prompts.Count > 0
             && (name == "exec" ? ScriptPlan(code) : JsonPlan(Str(p, "arguments"))) is { Count: > 0 } plan)
         {
@@ -135,13 +139,15 @@ public sealed class CodexTranscript(string path) : Transcript(path)
         catch (Exception e) when (e is JsonException or InvalidOperationException) { return []; }
     }
 
-    private static List<(string, string?)> ScriptPlan(string code)
-    {
-        const string text = """("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)""";
-        return [.. Regex.Matches(code[code.IndexOf("tools.update_plan", StringComparison.Ordinal)..],
-                $$"""["']?\bstep["']?\s*:\s*{{text}}\s*,\s*["']?status["']?\s*:\s*["'`](\w+)""")
-            .Select(m => (Regex.Replace(m.Groups[1].Value[1..^1], @"\\(.)", "$1"), (string?)m.Groups[2].Value))];
-    }
+    private const string Quoted = """("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)""";
+    [GeneratedRegex($$"""["']?\bstep["']?\s*:\s*{{Quoted}}\s*,\s*["']?status["']?\s*:\s*["'`](\w+)""")] private static partial Regex PlanStep();
+    [GeneratedRegex(@"\\(.)")] private static partial Regex Escaped();
+    [GeneratedRegex(@"\btools\.(\w+)")] private static partial Regex ToolName();
+    [GeneratedRegex(@"^\s*# Files .*?^## My request[^\n]*\n(.*)", RegexOptions.Singleline | RegexOptions.Multiline)] private static partial Regex OwnWords();
+
+    private static List<(string, string?)> ScriptPlan(string code) =>
+        [.. PlanStep().Matches(code[code.IndexOf("tools.update_plan", StringComparison.Ordinal)..])
+            .Select(m => (Escaped().Replace(m.Groups[1].Value[1..^1], "$1"), (string?)m.Groups[2].Value))];
 
     private static string Describe(string tool) => tool switch
     {

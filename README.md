@@ -12,7 +12,10 @@ folder of its own, and run it. It needs 64-bit Windows 10 or 11 and nothing else
 
 The file isn't code-signed, so Windows may show a "Windows protected your PC" notice the first time.
 
-To build it yourself you need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
+It is one native program of about 5 MB that draws its own window, uses around 10 MB of memory, and rests while your chats do.
+
+To build it yourself you need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and the
+[Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022) with "Desktop development with C++":
 
 ```powershell
 git clone https://github.com/jthy10/AgentTracker.git
@@ -30,7 +33,7 @@ dotnet publish -c Release -o app
 | **Worked** | Time the agent was active, without the gaps between turns. |
 | **Tokens** | New input plus output, subagents included. Cached input is shown separately because it is much larger and much cheaper. |
 | **In context** | How much the model had in view on its latest reply. |
-| **Limits** | Your 5-hour and weekly plan limits, checked every five minutes. |
+| **Limits** | Your 5-hour and weekly plan limits, checked every five minutes while a chat is working and every fifteen otherwise. |
 
 Sub-tasks come from the task list that Claude Code keeps in the Claude desktop app, and from Codex's own plans. A prompt without one still
 shows its time and tokens. Chats from the last 48 hours are listed; you can change that in the settings.

@@ -1,6 +1,3 @@
-using System.IO;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace AgentTracker;
@@ -15,9 +12,11 @@ public sealed record ProviderUsage(Provider Provider, DateTime Since, Tokens Tod
 /// </summary>
 public sealed class UsageLedger
 {
-    private sealed record Entry(ulong Key, Provider Provider, DateTime At, string Model, Tokens Used);
-    /// <summary>How far a chat file was read, and what has to be remembered to go on from there.</summary>
-    private sealed record Mark(long Offset, string Model = "", bool Exact = false);
+    // There is one of these for every reply ever made, so it is kept small: the model is a number in the list of models.
+    private readonly record struct Entry(DateTime At, uint Input, uint Output, uint Cached, ushort Model)
+    {
+        public Tokens Used => new(Input, Output, Cached);
+    }
     private sealed record Reader(Provider Provider, JsonlTail Tail, CodexCalls Codex);
 
     private readonly string? _log, _marks;
@@ -25,8 +24,12 @@ public sealed class UsageLedger
     private readonly Dictionary<ulong, Entry> _entries = [];
     private readonly Dictionary<string, Reader> _readers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Mark> _known = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<Entry> _unsaved = [];
-    private readonly Lock _lock = new();
+    private readonly List<(Provider Provider, string Name)> _models = [];
+    private readonly HashSet<ulong> _unsaved = [];
+    private readonly Queue<(string Path, Reader Reader)> _waiting = [];
+    private DateTime _nextSave;
+    private List<ProviderUsage>? _sum;
+    private DateTime _summed;
     private long _good;   // length of the part of the log that is known to be whole
     private bool _marksChanged;
 
@@ -42,88 +45,139 @@ public sealed class UsageLedger
         Load();
     }
 
-    /// <summary>Reads what is new in every chat on this PC. The first time that is everything, which can take a while.</summary>
-    public IReadOnlyList<ProviderUsage> Refresh(CancellationToken stop)
+    /// <summary>
+    /// Reads what is new in every chat on this PC. The first time that is everything, so it stops after a while and
+    /// returns null; the next call goes on from there.
+    /// </summary>
+    public IReadOnlyList<ProviderUsage>? Refresh(TimeSpan most, CancellationToken stop)
     {
-        var claude = Path.Combine(Calls.ClaudeRoot, "projects");
-        var files = new List<(string Path, Provider Provider)>();
-        if (Directory.Exists(claude)) files.AddRange(Directory.EnumerateFiles(claude, "*.jsonl", SearchOption.AllDirectories).Select(f => (f, Provider.Claude)));
-        files.AddRange(Calls.CodexFiles(".jsonl").Concat(Calls.CodexFiles(".jsonl.zst")).Select(f => (f, Provider.Codex)));
-        foreach (var (path, provider) in files)
-            if (!_readers.ContainsKey(path))
-            {
-                var m = _known.GetValueOrDefault(path) ?? new(0);
-                _readers[path] = new(provider, new(path, m.Offset), new() { Model = m.Model, Exact = m.Exact });
-            }
-        foreach (var gone in _readers.Keys.Except(files.Select(f => f.Path), StringComparer.OrdinalIgnoreCase).ToList()) _readers.Remove(gone);
-
-        Parallel.ForEach(_readers.Values, new ParallelOptions { CancellationToken = stop, MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 6) }, r =>
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        if (_waiting.Count == 0) Look();
+        while (_waiting.TryPeek(out var next))
         {
-            var before = r.Tail.Offset;
+            stop.ThrowIfCancellationRequested();
+            var (r, before) = (next.Reader, next.Reader.Tail.Offset);
+            const long part = 16 * 1024 * 1024;
+            bool more = false;
             try
             {
-                if (r.Provider == Provider.Claude) r.Tail.Poll(Calls.ClaudeWanted, o => Add(r.Provider, Calls.Claude(o)));
-                else r.Tail.Poll(CodexCalls.Wanted, o => Add(r.Provider, r.Codex.Read(o)), () => r.Codex.Exact = false);
+                if (r.Provider == Provider.Claude) r.Tail.Poll(Calls.ClaudeWanted, o => Add(r.Provider, Calls.Claude(o)), null, part);
+                else r.Tail.Poll(CodexCalls.Wanted, o => Add(r.Provider, r.Codex.Read(o)), () => r.Codex.Exact = false, part);
+                more = r.Tail.More;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ZstdSharp.ZstdException) { }
             if (r.Tail.Offset != before) _marksChanged = true;
-        });
-        if (_save) Save();
-        return Sum();
+            if (!more) _waiting.Dequeue();
+            if (_waiting.Count > 0 && most != Timeout.InfiniteTimeSpan && clock.Elapsed > most) return null;
+        }
+        // Saved once a minute. If the program ends before that, the same records are simply read again next time.
+        if (DateTime.UtcNow >= _nextSave) { Save(); _nextSave = DateTime.UtcNow.AddMinutes(1); }
+        if (_sum is null || _summed != DateTime.Today) { _sum = Sum(); _summed = DateTime.Today; }
+        return _sum;
+    }
+
+    /// <summary>Lists the chats that may hold something new.</summary>
+    private void Look()
+    {
+        var here = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var claude = new DirectoryInfo(Path.Combine(Calls.ClaudeRoot, "projects"));
+        if (claude.Exists)
+            foreach (var f in claude.EnumerateFiles("*.jsonl", SearchOption.AllDirectories))
+                // The folder listing already tells the length, though it can lag behind for a file in use.
+                See(f.FullName, Provider.Claude, DateTime.UtcNow - f.LastWriteTimeUtc > TimeSpan.FromDays(1) ? f.Length : -1);
+        foreach (var f in Calls.CodexFiles(".jsonl").Concat(Calls.CodexFiles(".jsonl.zst"))) See(f, Provider.Codex, -1);
+        foreach (var gone in _readers.Keys.Where(p => !here.Contains(p)).ToList()) { _readers.Remove(gone); _marksChanged = true; }
+
+        void See(string path, Provider provider, long length)
+        {
+            here.Add(path);
+            if (!_readers.TryGetValue(path, out var r))
+            {
+                _known.Remove(path, out var m);
+                m ??= new(0);
+                _readers[path] = r = new(provider, new(path, m.Offset), new() { Model = m.Model, Exact = m.Exact });
+            }
+            if (length != r.Tail.Offset) _waiting.Enqueue((path, r));
+        }
+    }
+
+    private static uint Small(long n) => (uint)Math.Clamp(n, 0, uint.MaxValue);
+
+    private ushort Model(Provider provider, string name)
+    {
+        var at = _models.IndexOf((provider, name));
+        if (at < 0) { at = _models.Count; _models.Add((provider, name)); }
+        return checked((ushort)at);
     }
 
     private void Add(Provider provider, Call? found)
     {
         if (found is not { } c) return;
-        var key = BitConverter.ToUInt64(SHA256.HashData(Encoding.UTF8.GetBytes($"{provider} {c.Id}")));
-        lock (_lock)
+        var key = Calls.Key(provider, c.Id);
+        var e = new Entry(c.At, Small(c.Used.Input), Small(c.Used.Output), Small(c.Used.Cached), 0);
+        if (_entries.TryGetValue(key, out var old))
         {
-            var e = new Entry(key, provider, c.At, c.Model, c.Used);
-            if (_entries.TryGetValue(key, out var old))
-            {
-                // A reply spans several records, and the later ones can hold a higher count. A copy can carry a later time.
-                var most = new Tokens(Math.Max(old.Used.Input, c.Used.Input), Math.Max(old.Used.Output, c.Used.Output), Math.Max(old.Used.Cached, c.Used.Cached));
-                e = old with { Used = most, At = c.At < old.At ? c.At : old.At };
-                if (e == old) return;
-            }
-            _entries[key] = e;
-            _unsaved.Add(e);
+            // A reply spans several records, and the later ones can hold a higher count. A copy can carry a later time.
+            e = new(c.At < old.At ? c.At : old.At, Math.Max(old.Input, e.Input), Math.Max(old.Output, e.Output), Math.Max(old.Cached, e.Cached), old.Model);
+            if (e == old) return;
         }
+        else e = e with { Model = Model(provider, c.Model) };
+        _entries[key] = e;
+        if (_save) _unsaved.Add(key);
+        _sum = null;
     }
 
     private List<ProviderUsage> Sum()
     {
         DateTime today = DateTime.Today.ToUniversalTime(), week = DateTime.Today.AddDays(-6).ToUniversalTime(), month = DateTime.Today.AddDays(-29).ToUniversalTime();
-        return [.. _entries.Values.GroupBy(e => e.Provider).OrderBy(g => g.Key).Select(g => new ProviderUsage(g.Key,
-            g.Min(e => e.At).ToLocalTime(), Total(g.Where(e => e.At >= today)), Total(g.Where(e => e.At >= week)), Total(g.Where(e => e.At >= month)), Total(g),
-            [.. g.GroupBy(e => e.Model).Select(m => new ModelUsage(m.Key, Total(m))).Where(m => m.Used != default).OrderByDescending(m => m.Used.Fresh)]))];
-
-        static Tokens Total(IEnumerable<Entry> of) => of.Aggregate(default(Tokens), (sum, e) => sum + e.Used);
+        var models = new Tokens[_models.Count];
+        var periods = new (bool Any, DateTime Since, Tokens Today, Tokens Week, Tokens Month, Tokens All)[2];
+        foreach (var e in _entries.Values)
+        {
+            ref var p = ref periods[(int)_models[e.Model].Provider];
+            var used = e.Used;
+            if (!p.Any || e.At < p.Since) (p.Any, p.Since) = (true, e.At);
+            if (e.At >= today) p.Today += used;
+            if (e.At >= week) p.Week += used;
+            if (e.At >= month) p.Month += used;
+            p.All += used;
+            models[e.Model] += used;
+        }
+        return [.. Enumerable.Range(0, periods.Length).Where(i => periods[i].Any).Select(i => new ProviderUsage((Provider)i, periods[i].Since.ToLocalTime(),
+            periods[i].Today, periods[i].Week, periods[i].Month, periods[i].All,
+            [.. models.Select((used, m) => (_models[m].Provider, Usage: new ModelUsage(_models[m].Name, used)))
+                .Where(m => m.Provider == (Provider)i && m.Usage.Used != default).Select(m => m.Usage).OrderByDescending(m => m.Used.Fresh)]))];
     }
+
+    /// <summary>Gives back the room the tables grew beyond what they hold.</summary>
+    public void Trim() { _entries.TrimExcess(); _known.TrimExcess(); _unsaved.TrimExcess(); _waiting.TrimExcess(); }
 
     private void Load()
     {
         try
         {
-            using var r = new BinaryReader(File.OpenRead(_log!));
+            using var r = new BinaryReader(new FileStream(_log!, FileMode.Open, FileAccess.Read, FileShare.Read, 16 * 1024));
             try
             {
                 while (r.BaseStream.Position < r.BaseStream.Length)
                 {
-                    var e = new Entry(r.ReadUInt64(), (Provider)r.ReadByte(), new(r.ReadInt64(), DateTimeKind.Utc), r.ReadString(), new(r.ReadInt64(), r.ReadInt64(), r.ReadInt64()));
-                    _entries[e.Key] = e;   // a later line about the same reply replaces the earlier one
+                    var (key, provider, at, model) = (r.ReadUInt64(), (Provider)r.ReadByte(), new DateTime(r.ReadInt64(), DateTimeKind.Utc), r.ReadString());
+                    if (!Enum.IsDefined(provider)) break;
+                    _entries[key] = new(at, Small(r.ReadInt64()), Small(r.ReadInt64()), Small(r.ReadInt64()), Model(provider, model));   // a later line about the same reply replaces the earlier one
                     _good = r.BaseStream.Position;
                 }
             }
             catch (Exception e) when (e is EndOfStreamException or ArgumentException or FormatException) { }   // cut off while being written
             // Without the count itself, the marks would make everything before them go missing.
-            foreach (var (k, v) in JsonSerializer.Deserialize<Dictionary<string, Mark>>(File.ReadAllText(_marks!)) ?? []) _known[k] = v;
+            foreach (var (k, v) in JsonSerializer.Deserialize(File.ReadAllText(_marks!), Json.Default.DictionaryStringMark) ?? []) _known[k] = v;
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
     }
 
-    private void Save()
+    /// <summary>Writes down what isn't saved yet.</summary>
+    public void Save()
     {
+        if (!_save) return;
         try
         {
             if (_unsaved.Count > 0)
@@ -132,10 +186,12 @@ public sealed class UsageLedger
                 f.SetLength(_good);
                 f.Seek(0, SeekOrigin.End);
                 using var w = new BinaryWriter(f);
-                foreach (var e in _unsaved)
+                foreach (var key in _unsaved)
                 {
-                    w.Write(e.Key); w.Write((byte)e.Provider); w.Write(e.At.Ticks); w.Write(e.Model);
-                    w.Write(e.Used.Input); w.Write(e.Used.Output); w.Write(e.Used.Cached);
+                    var e = _entries[key];
+                    var (provider, model) = _models[e.Model];
+                    w.Write(key); w.Write((byte)provider); w.Write(e.At.Ticks); w.Write(model);
+                    w.Write((long)e.Input); w.Write((long)e.Output); w.Write((long)e.Cached);
                 }
                 w.Flush();
                 f.Flush(true);
@@ -146,7 +202,7 @@ public sealed class UsageLedger
             {
                 // Written after the count, so a crash in between only means reading a little twice.
                 var marks = _readers.ToDictionary(r => r.Key, r => new Mark(r.Value.Tail.Offset, r.Value.Codex.Model, r.Value.Codex.Exact));
-                File.WriteAllText(_marks + ".new", JsonSerializer.Serialize(marks));
+                File.WriteAllText(_marks + ".new", JsonSerializer.Serialize(marks, Json.Default.DictionaryStringMark));
                 File.Move(_marks + ".new", _marks!, true);
                 _marksChanged = false;
             }

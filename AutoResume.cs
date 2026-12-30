@@ -1,4 +1,3 @@
-using System.IO;
 using System.Text.Json;
 
 namespace AgentTracker;
@@ -23,9 +22,6 @@ public sealed class AutoResume
     private const int MaxPerDay = 3;
     private const string Message = "The usage limit has reset. Check where things stand, then continue the task you were working on.";
 
-    private sealed record Attempt(string SessionId, DateTime At, bool Ok);
-    private sealed record Saved(bool Enabled, Dictionary<string, Attempt> Attempts);
-
     private readonly string _file;
     private readonly Func<LimitStop, CancellationToken, Task<string?>> _resume;
     private readonly Lock _lock = new();
@@ -39,7 +35,7 @@ public sealed class AutoResume
         _resume = resume ?? Launch;
         try
         {
-            if (JsonSerializer.Deserialize<Saved>(File.ReadAllText(file)) is not { } s) return;
+            if (JsonSerializer.Deserialize(File.ReadAllText(file), Json.Default.ResumeSaved) is not { } s) return;
             _enabled = s.Enabled;
             foreach (var (k, a) in s.Attempts.Where(a => DateTime.UtcNow - a.Value.At < TimeSpan.FromDays(14))) _attempts[k] = a;
         }
@@ -92,7 +88,7 @@ public sealed class AutoResume
 
     private bool Save()
     {
-        try { File.WriteAllText(_file, JsonSerializer.Serialize(new Saved(_enabled, _attempts))); return true; }
+        try { File.WriteAllText(_file, JsonSerializer.Serialize(new(_enabled, _attempts), Json.Default.ResumeSaved)); return true; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 

@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.IO;
 using System.Text.Json;
 
 namespace AgentTracker;
@@ -33,32 +31,52 @@ public sealed class Tracker(AutoResume? resume = null)
 
     public IEnumerable<Transcript> Transcripts => _open.Values;
 
+    // The last answer, handed out again for as long as nothing has changed.
+    private Snapshot? _last;
+    private int _stamp;
+    private DateTime _nextFull;
+    private TimeSpan _typical;
+    private readonly Dictionary<string, (int Version, Live? Live, TimeSpan Typical, ChatView View)> _views = [];
+
+    /// <summary>Whether any chat is in the middle of a turn.</summary>
+    public bool Busy { get; private set; }
+
+    /// <summary>What every chat is doing. Returns the very same object when nothing has changed since the last call.</summary>
     public Snapshot Poll()
     {
+        var now = DateTime.UtcNow;
         var live = ReadLive();
-        if (DateTime.UtcNow >= _nextScan) { Discover(live); _nextScan = DateTime.UtcNow.AddSeconds(3); }
-        if (DateTime.UtcNow >= _nextCodexScan)
-        {
-            _codex.Discover(_open, DateTime.UtcNow.AddDays(-Math.Max(Days, LeastDays)));
-            _nextCodexScan = DateTime.UtcNow.AddSeconds(5);
-        }
+        if (now >= _nextScan) { Discover(live); _nextScan = now.AddSeconds(3); }
+        if (now >= _nextCodexScan) { _codex.Discover(_open, now.AddDays(-Math.Max(Days, LeastDays))); _nextCodexScan = now.AddSeconds(5); }
 
-        Parallel.ForEach(_open.Values, t =>
+        Busy = false;
+        bool limited = false;
+        var stamp = new HashCode();
+        stamp.Add(Days);
+        foreach (var t in _open.Values)
         {
             try { t.Poll(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            if (t.Provider == Provider.Codex) { if (t.TurnOpen && !_codex.StillRunning(t.LastActivity)) t.CloseStale(); return; }
-            var status = live.GetValueOrDefault(t.SessionId)?.Status;
-            // The status file and the transcript are written separately, so give them a moment to agree.
-            if (t.TurnOpen && status is null or "idle" && DateTime.UtcNow - t.LastActivity > TimeSpan.FromSeconds(5))
+            var status = t.Provider == Provider.Codex ? null : live.GetValueOrDefault(t.SessionId);
+            if (t.TurnOpen && (t.Provider == Provider.Codex ? !_codex.StillRunning(t.LastActivity)
+                // The status file and the transcript are written separately, so give them a moment to agree.
+                : status?.Status is null or "idle" && DateTime.UtcNow - t.LastActivity > TimeSpan.FromSeconds(5)))
                 t.CloseStale();
-        });
+            Busy |= t.TurnOpen;
+            limited |= t.Limit != null;
+            stamp.Add(t.Path); stamp.Add(t.Version); stamp.Add(status);
+        }
+        stamp.Add(_codex.Names);
+        // Times only run on in chats that work or wait for a limit.
+        var changed = stamp.ToHashCode() is var s && s != _stamp;
+        if (!changed && !Busy && !limited && now < _nextFull && _last != null) return _last;
+        _nextFull = now.AddMinutes(1);
 
         var codex = _open.Values.OfType<CodexTranscript>().ToList();
-        _codex.Join(codex);
+        if (changed) { _stamp = s; _codex.Join(codex); _typical = TypicalStep(_open.Values); }
+        foreach (var gone in _views.Keys.Where(p => !_open.ContainsKey(p)).ToList()) _views.Remove(gone);
 
-        var typical = TypicalStep(_open.Values);
         List<ChatView> chats = [.. _open.Values.Where(t => t.Prompts.Count > 0 && t is not CodexTranscript { Parent: not null })
-            .Select(t => View(t, live.GetValueOrDefault(t.SessionId), typical))
+            .Select(t => Known(t, live.GetValueOrDefault(t.SessionId)))
             .Where(c => c.State is not (RunState.Done or RunState.Stopped) || c.LastActivity.ToUniversalTime() > DateTime.UtcNow.AddDays(-Days))
             .OrderBy(Rank).ThenByDescending(Latest)
             .GroupBy(c => c.Provider).SelectMany(g => g.Take(MaxChats))
@@ -66,11 +84,23 @@ public sealed class Tracker(AutoResume? resume = null)
 
         // Only Claude Code can continue a chat by itself.
         var stops = _open.Values.Where(t => t.Provider == Provider.Claude && t.Prompts.Count > 0).Select(t => Stop(t, live.GetValueOrDefault(t.SessionId))).OfType<LimitStop>().ToList();
-        return new(chats, stops, codex.Select(t => t.Limits).OfType<LimitsView>().MaxBy(l => l.AsOf));
+        return _last = new(chats, stops, codex.Select(t => t.Limits).OfType<LimitsView>().MaxBy(l => l.AsOf));
 
         static int Rank(ChatView c) => c.State switch { RunState.Working => 0, RunState.NeedsYou => 1, RunState.Limited => 2, _ => 3 };
         static DateTime Latest(ChatView c) => c.Prompts[0].State == RunState.Working ? c.Prompts[0].Start : c.LastActivity;
     }
+
+    /// <summary>The view of a chat, worked out again only if the chat has changed or its clock is running.</summary>
+    private ChatView Known(Transcript t, Live? live)
+    {
+        if (!t.TurnOpen && t.Limit is null && _views.TryGetValue(t.Path, out var v) && v.Version == t.Version && v.Live == live && v.Typical == _typical) return v.View;
+        var view = View(t, live, _typical);
+        _views[t.Path] = (t.Version, live, _typical, view);
+        return view;
+    }
+
+    /// <summary>Gives back the room the tables grew beyond what they hold.</summary>
+    public void Trim() { foreach (var t in _open.Values) t.Trim(); }
 
     private void Discover(Dictionary<string, Live> live)
     {
@@ -88,39 +118,51 @@ public sealed class Tracker(AutoResume? resume = null)
         foreach (var gone in _open.Keys.Where(p => !File.Exists(p)).ToList()) _open.Remove(gone);
     }
 
+    private sealed record Status(DateTime Written, long Length, int Pid, long? Started, string Session, Live Live);
+    private readonly Dictionary<string, Status> _status = [];
+
     /// <summary>Claude Code keeps one small status file per running process.</summary>
-    private static Dictionary<string, Live> ReadLive()
+    private Dictionary<string, Live> ReadLive()
     {
         var found = new Dictionary<string, Live>();
-        var dir = Path.Combine(Root, "sessions");
-        if (!Directory.Exists(dir)) return found;
-        foreach (var f in Directory.EnumerateFiles(dir, "*.json"))
+        var dir = new DirectoryInfo(Path.Combine(Root, "sessions"));
+        if (!dir.Exists) return found;
+        var here = new HashSet<string>();
+        foreach (var f in dir.EnumerateFiles("*.json"))
             try
             {
-                using var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var doc = JsonDocument.Parse(fs);
-                var o = doc.RootElement;
-                if (!IsRunning(o.GetProperty("pid").GetInt32(), Get(o, "procStart"))) continue;
-                found[Get(o, "sessionId") ?? ""] = new Live(Get(o, "name"), Get(o, "status"));
+                here.Add(f.Name);
+                if (!_status.TryGetValue(f.Name, out var s) || s.Written != f.LastWriteTimeUtc || s.Length != f.Length)
+                {
+                    using var fs = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var doc = JsonDocument.Parse(fs);
+                    var o = doc.RootElement;
+                    _status[f.Name] = s = new(f.LastWriteTimeUtc, f.Length, o.GetProperty("pid").GetInt32(), long.TryParse(Get(o, "procStart"), out var at) ? at : null,
+                        Get(o, "sessionId") ?? "", new(Get(o, "name"), Get(o, "status")));
+                }
+                if (IsRunning(s.Pid, s.Started)) found[s.Session] = s.Live;
             }
             catch (Exception e) when (e is IOException or JsonException or KeyNotFoundException
-                or UnauthorizedAccessException or InvalidOperationException) { }
+                or UnauthorizedAccessException or InvalidOperationException or FormatException) { }
+        foreach (var gone in _status.Keys.Where(k => !here.Contains(k)).ToList()) _status.Remove(gone);
         return found;
 
         static string? Get(JsonElement o, string k) =>
             o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     }
 
-    private static bool IsRunning(int pid, string? started)
+    private static bool IsRunning(int pid, long? started)
     {
+        const int noSuchProcess = 87;
+        var p = Native.OpenProcess(Native.QueryLimited, false, pid);
+        if (p == 0) return System.Runtime.InteropServices.Marshal.GetLastPInvokeError() != noSuchProcess;   // running, but not ours to ask
         try
         {
-            using var p = Process.GetProcessById(pid);
+            if (!Native.GetProcessTimes(p, out var at, out var ended, out _, out _)) return true;
             // Windows reuses process ids, so the start time has to match as well.
-            return !long.TryParse(started, out var t) || Math.Abs(p.StartTime.ToFileTimeUtc() - t) < TimeSpan.TicksPerSecond * 2;
+            return ended == 0 && (started is not { } t || Math.Abs(at - t) < TimeSpan.TicksPerSecond * 2);
         }
-        catch (ArgumentException) { return false; }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { return true; }
+        finally { Native.CloseHandle(p); }
     }
 
     private static LimitStop? Stop(Transcript t, Live? live) => t.Limit is not { } l || (t.Home ?? t.Cwd) is not { } cwd ? null

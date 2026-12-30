@@ -9,6 +9,7 @@ public static class Report
     {
         var sb = new StringBuilder();
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        Transcript.KeepHistory = true;
         var tracker = new Tracker { Days = days };
         var (chats, stops, codexLimits) = tracker.Poll();
         sb.AppendLine($"first read: {clock.ElapsedMilliseconds} ms");
@@ -16,13 +17,13 @@ public static class Report
         sb.AppendLine($"next read: {clock.ElapsedMilliseconds} ms");
         clock.Restart();
         var ledger = new UsageLedger(null);
-        foreach (var u in ledger.Refresh(default))
+        foreach (var u in ledger.Refresh(Timeout.InfiniteTimeSpan, default)!)
         {
             sb.AppendLine($"{u.Provider} since {u.Since:g}: today {u.Today}, 7 days {u.Week}, 30 days {u.Month}, lifetime {u.Lifetime}");
             foreach (var m in u.Models) sb.AppendLine($"  {m.Model}: {m.Used}");
         }
         sb.AppendLine($"usage, first count: {clock.ElapsedMilliseconds} ms");
-        clock.Restart(); ledger.Refresh(default);
+        clock.Restart(); ledger.Refresh(Timeout.InfiniteTimeSpan, default);
         sb.AppendLine($"usage, next count: {clock.ElapsedMilliseconds} ms");
         sb.AppendLine($"Codex limits: as of {codexLimits?.AsOf:g}, {string.Join(", ", codexLimits?.Windows ?? [])}");
         foreach (var s in stops) sb.AppendLine($"stopped by limit: {s}");
