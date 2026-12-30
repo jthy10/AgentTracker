@@ -120,18 +120,19 @@ public sealed partial class Limits
     };
 
     /// <summary>
-    /// Reads "Dec 28, 5:40am" or "5:40am" in the named time zone, as the first such time after the given moment.
+    /// Reads "Dec 28, 5:40am", "Jan 6, 2027, 1am" or "5:40am" in the named time zone, as the first such time after the given moment.
     /// Null when it is written some other way.
     /// </summary>
     public static DateTime? ResetTime(string text, string zone, DateTime after)
     {
-        string[] dated = ["MMM d, h:mmtt", "MMM d, htt"], timeOnly = ["h:mmtt", "htt"];
+        string[] full = ["MMM d, yyyy, h:mmtt", "MMM d, yyyy, htt"], dated = ["MMM d, h:mmtt", "MMM d, htt"], timeOnly = ["h:mmtt", "htt"];
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         var tz = Zone(zone);
         var from = TimeZoneInfo.ConvertTimeFromUtc(after, tz);
         DateTime at;
-        if (DateTime.TryParseExact($"{from.Year} {text.Trim()}", [.. dated.Select(f => "yyyy " + f)], inv, default, out at))
-        { if (at < from.AddDays(-30)) at = at.AddYears(1); }   // the year is never printed
+        if (DateTime.TryParseExact(text.Trim(), full, inv, default, out at)) { }   // the year is printed when it isn't this one
+        else if (DateTime.TryParseExact($"{from.Year} {text.Trim()}", [.. dated.Select(f => "yyyy " + f)], inv, default, out at))
+        { if (at < from.AddDays(-30)) at = at.AddYears(1); }
         else if (DateTime.TryParseExact(text.Trim(), timeOnly, inv, default, out at))
         { at = from.Date + at.TimeOfDay; if (at < from) at = at.AddDays(1); }
         else return null;
