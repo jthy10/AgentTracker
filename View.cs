@@ -11,13 +11,14 @@ public sealed class Notes
     public string Summary = "Reading your chats…", Resume = "", Session = "", UpdateLabel = "Check for updates", Update = "", CodexAccount = "", Account = "";
     public string? Limit;   // replaces the usual line under the limits until the next reading
     public string? Usage;
-    public bool UpdateReady, UpdateBusy, ClaudeAsks, CodexAsks, ClaudeBusy, CodexBusy;
+    public bool UpdateReady, UpdateBusy, ClaudeAsks, CodexAsks, ClaudeBusy, CodexBusy, Refreshing;
+    public DateTime? LimitFailed;   // the age of the limits on show when the person asked for new ones and they couldn't be read
 }
 
 /// <summary>What the person can do in the window.</summary>
 public interface IActions
 {
-    void ToggleUsage(); void ToggleSettings(); void TogglePin(); void Minimize(); void Close();
+    void ToggleUsage(); void Refresh(); void ToggleSettings(); void TogglePin(); void Minimize(); void Close();
     void PickTab(Provider p); void SignIn(Provider p); void LogOut(Provider p); void CancelLogOut();
     void SetResume(bool on); void SetSession(bool on); void SetSeparate(bool on); void Update(); void Redraw();
 }
@@ -143,18 +144,19 @@ public sealed class View(IActions act, AppSettings settings, Notes notes)
         Caption("minimize", "\uE921", "Minimize", act.Minimize);
         Caption("pin", Pinned ? "\uE841" : "\uE718", "Keep on top", act.TogglePin, Pinned, "Keep on top of other windows");
         Caption("settings", "\uE713", "Settings", act.ToggleSettings, Settings);
+        Caption("refresh", "\uE72C", notes.Refreshing ? "Refreshing" : "Refresh", act.Refresh, tip: "Refresh chats, limits and token counts", lit: notes.Refreshing);
         Caption("usage", "\uE9D9", "Token usage", act.ToggleUsage, Usage);
         Hits.Reverse();   // Tab goes from left to right
         int h = _c.Height(Face.Title);
         Text(notes.Summary, P(18), (P(52) - h) / 2, x - P(18), Face.Title, Canvas.Text);
 
-        void Caption(string id, string icon, string name, Action does, bool? on = null, string? tip = null)
+        void Caption(string id, string icon, string name, Action does, bool? on = null, string? tip = null, bool lit = false)
         {
-            x -= P(34);
-            Hit(id, on is null ? Role.Button : Role.Switch, new(x, top, x + P(34), top + P(32)), name, does, on == true, tip: tip ?? name);
+            x -= P(32);
+            Hit(id, on is null ? Role.Button : Role.Switch, new(x, top, x + P(32), top + P(32)), name, does, on == true, tip: tip ?? name);
             _inHit = true;
             int ih = _c.Height(Face.Icon12);
-            Text(icon, x, top + (P(32) - ih) / 2, P(34), Face.Icon12, on == true ? Canvas.Working : Canvas.Muted, Canvas.OneLine | Canvas.Center);
+            Text(icon, x, top + (P(32) - ih) / 2, P(32), Face.Icon12, on == true || lit ? Canvas.Working : Canvas.Muted, Canvas.OneLine | Canvas.Center);
             _inHit = false;
         }
     }
@@ -238,6 +240,7 @@ public sealed class View(IActions act, AppSettings settings, Notes notes)
         { State: LimitState.SignInNeeded } => "Sign in to Claude Code once to show your usage limits.",
         { Windows.Count: 0, State: LimitState.Checking } => "Checking your usage limits…",
         { Windows.Count: 0 } => "Usage limits aren't available right now.",
+        { AsOf: { } at } when notes.LimitFailed == at => $"Couldn't refresh your Claude limits. These are from {at.ToLocalTime():g}.",
         { AsOf: { } at } when DateTime.UtcNow - at > TimeSpan.FromMinutes(20) => $"Limits as of {at.ToLocalTime():g}",
         _ => ""
     };

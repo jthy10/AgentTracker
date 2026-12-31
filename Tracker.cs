@@ -41,6 +41,13 @@ public sealed class Tracker(AutoResume? resume = null)
     /// <summary>Whether any chat is in the middle of a turn.</summary>
     public bool Busy { get; private set; }
 
+    /// <summary>Makes the next <see cref="Poll"/> look for chats and work everything out again right away.</summary>
+    public void LookAgain()
+    {
+        _nextScan = _nextCodexScan = _nextFull = default;
+        _views.Clear();   // a chat that was only renamed counts as unchanged
+    }
+
     /// <summary>What every chat is doing. Returns the very same object when nothing has changed since the last call.</summary>
     public Snapshot Poll()
     {

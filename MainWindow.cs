@@ -23,6 +23,9 @@ public sealed partial class MainWindow : IActions
     private volatile IReadOnlyList<LimitStop> _stops = [];
     private readonly AutoResetEvent _wake = new(false);
     private Thread? _follower;
+    // Set while the person waits for a refresh, and completed by whoever did that part of it.
+    private TaskCompletionSource? _chatsAsked, _limitsAsked;
+    private readonly SemaphoreSlim _askLimits = new(0);
 
     public MainWindow(string? shot, string[] options, string name = "AgentTracker")
     {
@@ -61,11 +64,18 @@ public sealed partial class MainWindow : IActions
         string? problem = null;
         DateTime nextCount = default, lastChange = DateTime.UtcNow;
         bool settled = false;
+        TaskCompletionSource? asked = null;
         long cleaned = 0;
         try
         {
             while (!_stop.IsCancellationRequested)
             {
+                if (Interlocked.Exchange(ref _chatsAsked, null) is { } now)
+                {
+                    asked = now;
+                    tracker.LookAgain();
+                    nextCount = default;
+                }
                 try
                 {
                     tracker.Days = _settings.Days;
@@ -100,6 +110,8 @@ public sealed partial class MainWindow : IActions
                     }
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { nextCount = DateTime.UtcNow.AddSeconds(5); }   // a folder went away meanwhile; look again
+                asked?.TrySetResult();
+                asked = null;
 
                 if (!settled)
                 {
@@ -119,12 +131,29 @@ public sealed partial class MainWindow : IActions
         ledger?.Save();
     }
 
+    /// <summary>Reads the chats, token counts and limits now instead of at their next turn.</summary>
+    public async void Refresh()
+    {
+        if (_demo || _notes.Refreshing) return;
+        _notes.Refreshing = true;
+        Redraw();
+        TaskCompletionSource chats = new(TaskCreationOptions.RunContinuationsAsynchronously), limits = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _chatsAsked, chats);
+        _wake.Set();
+        _limitsAsked = limits;
+        _limits.AskSoon();
+        _askLimits.Release();
+        await Task.WhenAll(chats.Task, limits.Task, _view.Settings ? CheckCodexAccount() : Task.CompletedTask);
+        _notes.Refreshing = false;
+        Redraw();
+    }
+
     private void Seen(Snapshot seen)
     {
         _view.Chats = seen;
         int Of(RunState s) => seen.Chats.Count(c => c.State == s);
         int working = Of(RunState.Working), needs = Of(RunState.NeedsYou), limited = Of(RunState.Limited);
-        _notes.Summary = (working == 0 ? "Nothing running" : $"{working} working") + (needs == 0 ? "" : $", {needs} waiting for you") + (limited == 0 ? "" : $", {limited} at limit");
+        _notes.Summary = (working == 0 ? "Nothing running" : $"{working} working") + (needs == 0 ? "" : $", {needs} waiting") + (limited == 0 ? "" : $", {limited} at limit");
         Redraw();
     }
 
@@ -134,8 +163,12 @@ public sealed partial class MainWindow : IActions
         {
             while (true)
             {
+                var asked = _limitsAsked;
+                _limitsAsked = null;
                 var limits = await Task.Run(() => _limits.Refresh(_stop.Token), _stop.Token);
                 _view.ClaudeLimits = limits;
+                if (asked != null || limits.State != LimitState.Unavailable) _notes.LimitFailed = limits.State == LimitState.Unavailable ? limits.AsOf : null;
+                asked?.TrySetResult();
                 if (limits.State != LimitState.SignInNeeded) _notes.Limit = null;
                 if (_shot is null)
                 {
@@ -152,10 +185,10 @@ public sealed partial class MainWindow : IActions
                         await Task.Delay(15000, _stop.Token);   // one at a time, so several chats don't all start at once
                     }
                     else if (limits.State == LimitState.SignInNeeded) { _notes.Resume = "Sign in above so your chats can continue."; Redraw(); }
-                    else if (!(limits.AsOf > due.ResetsAt)) { _limits.AskSoon(); await Task.Delay(25000, _stop.Token); }
+                    else if (!(limits.AsOf > due.ResetsAt)) { _limits.AskSoon(); if (await _askLimits.WaitAsync(25000, _stop.Token)) continue; }
                 }
                 if (_resume.Problem != null) ShowProblems();
-                await Task.Delay(5000, _stop.Token);
+                await _askLimits.WaitAsync(5000, _stop.Token);
             }
         }
         catch (OperationCanceledException) { }

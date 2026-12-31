@@ -38,6 +38,9 @@ dotnet publish -c Release -o app
 Sub-tasks come from the task list that Claude Code keeps in the Claude desktop app, and from Codex's own plans. A prompt without one still
 shows its time and tokens. Chats from the last 48 hours are listed; you can change that in the settings.
 
+The refresh button at the top, next to the gear, reads your chats, token counts and Claude limits right away. It is blue while it
+works, usually a few seconds. Codex limits still change only with Codex's next reply.
+
 ## Claude and Codex together or apart
 
 Both share one list at first. In the settings, **In separate tabs** gives each its own tab at the top, with its own limits

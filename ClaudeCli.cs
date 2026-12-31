@@ -23,7 +23,7 @@ public static class ClaudeCli
             await p.WaitForExitAsync(limit.Token);
             return (p.ExitCode, p.ExitCode == 0 ? text : text + problems);
         }
-        finally { if (!p.HasExited) p.Kill(true); }
+        finally { try { if (!p.HasExited) p.Kill(true); } catch (AggregateException) { } }   // some of its helpers may refuse
     }
 
     /// <summary>Starts a program in a window of its own. Null when it is missing or can't be started.</summary>
