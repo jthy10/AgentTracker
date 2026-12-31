@@ -64,7 +64,7 @@ public sealed partial class CodexTranscript(string path) : Transcript(path)
             case "turn_context": Model = Str(p, "model") ?? Model; Cwd ??= Str(p, "cwd"); break;
             case "event_msg": Event(kind, p, ts); break;
             case "response_item" when kind is "function_call" or "custom_tool_call": Tool(Str(p, "name") ?? "", p, ts); break;
-            case "response_item": AskingUser = false; break;
+            case "response_item": Ask(false, ts); break;
         }
     }
 
@@ -98,7 +98,7 @@ public sealed partial class CodexTranscript(string path) : Transcript(path)
     private void Begin(DateTime ts)
     {
         if (!TurnOpen) Turns.Add((ts, null));
-        Limit = null; _limitReached = false; Activity = null; AskingUser = false;
+        Limit = null; _limitReached = false; Activity = null; Ask(false, ts);
     }
 
     private void Asked(string? id, string text, DateTime ts)
@@ -109,7 +109,7 @@ public sealed partial class CodexTranscript(string path) : Transcript(path)
         // Some versions write a message down in both the old and the new way.
         if (Prompts.Count > 0 && Prompts[^1].Text == text && ts - Prompts[^1].Start < TimeSpan.FromSeconds(3)) return;
         Prompts.Add(new Prompt { Id = id ?? ts.Ticks.ToString(), Text = text, Start = ts });
-        AskingUser = false;
+        Ask(false, ts);
     }
 
     private void Tool(string name, JsonElement p, DateTime ts)
@@ -124,7 +124,7 @@ public sealed partial class CodexTranscript(string path) : Transcript(path)
             now.Interrupted = false;
             SetPlan(now, plan, ts);
         }
-        AskingUser = used.Contains("request_user_input");
+        Ask(used.Contains("request_user_input"), ts);
         if (used.Find(t => t != "update_plan") is { } tool) Activity = Describe(tool);
     }
 
@@ -168,14 +168,14 @@ public sealed partial class CodexTranscript(string path) : Transcript(path)
         var found = new List<LimitView>();
         foreach (var name in new[] { "primary", "secondary" })
             if (r.TryGetProperty(name, out var w) && w.ValueKind == JsonValueKind.Object
-                && w.TryGetProperty("used_percent", out var used) && used.TryGetDouble(out var percent))
+                && w.TryGetProperty("used_percent", out var used) && used.ValueKind == JsonValueKind.Number && used.TryGetDouble(out var percent))
                 found.Add(new(Calls.Num(w, "window_minutes") switch
                 {
                     300 => AgentTracker.Limits.SessionLabel, 10080 => "Weekly limit",
                     0 => "Limit",
                     var m when m % 1440 == 0 => $"{m / 1440}-day limit",
                     var m => $"{Math.Max(1, m / 60)}-hour limit"
-                }, percent, Calls.Num(w, "resets_at") is > 0 and var at ? DateTimeOffset.FromUnixTimeSeconds(at).UtcDateTime : null));
+                }, percent, Calls.Num(w, "resets_at") is > 0 and < 253_402_300_800 and var at ? DateTimeOffset.FromUnixTimeSeconds(at).UtcDateTime : null));
         if (found.Count > 0) Limits = new(LimitState.Ok, ts, found);
         _limitReached = Str(r, "rate_limit_reached_type") != null;
     }

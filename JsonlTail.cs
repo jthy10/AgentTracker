@@ -73,6 +73,8 @@ public sealed class JsonlTail(string path, long offset = 0)
                         row(doc.RootElement);
                     }
                     catch (JsonException) { /* not a valid record */ }
+                    // One record of an unexpected shape must not take the rest of the chat, or the whole app, with it.
+                    catch (Exception e) when (e is not (IOException or UnauthorizedAccessException or OperationCanceledException)) { Health.Skip(e); }
                 start = looked = end + 1;
             }
             consumed?.Invoke(start);

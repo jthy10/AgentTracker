@@ -44,6 +44,9 @@ public static class Calls
             Num(u, "output_tokens"), Num(u, "cache_read_input_tokens")));
     }
 
+    /// <summary>A message the program wrote itself in the model's place, such as an error. It used no tokens.</summary>
+    public static bool MadeUp(JsonElement o) => o.TryGetProperty("message", out var m) && Str(m, "model") is ['<', ..];
+
     public static string? Str(JsonElement o, string k) =>
         o.ValueKind == JsonValueKind.Object && o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     public static long Num(JsonElement o, string k) =>

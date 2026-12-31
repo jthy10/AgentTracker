@@ -35,7 +35,22 @@ internal static unsafe partial class Native
     [StructLayout(LayoutKind.Sequential)] public struct Tool { public int Size, Flags; public nint Window; public nint Id; public Box Area; public nint Instance; public char* Text; public nint Param, Reserved; }
     [StructLayout(LayoutKind.Sequential)] public struct Throttle { public int Version, Control, State; }
 
-    private const string User = "user32.dll", Gdi = "gdi32.dll", Kernel = "kernel32.dll", Dwm = "dwmapi.dll";
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NotifyIcon
+    {
+        public int Size; public nint Window; public uint Id, Flags, Message; public nint Icon; public fixed char Tip[128];
+        public uint State, StateMask; public fixed char Info[256]; public uint Version; public fixed char InfoTitle[64]; public uint InfoFlags; public Guid Item; public nint BalloonIcon;
+    }
+
+    private const string User = "user32.dll", Gdi = "gdi32.dll", Kernel = "kernel32.dll", Dwm = "dwmapi.dll", Shell = "shell32.dll";
+
+    [LibraryImport(Shell)] public static partial int Shell_NotifyIconW(uint what, NotifyIcon* i);
+    [LibraryImport(User, StringMarshalling = StringMarshalling.Utf16)] public static partial uint RegisterWindowMessageW(string name);
+    [LibraryImport(User)] public static partial nint CreatePopupMenu();
+    [LibraryImport(User, StringMarshalling = StringMarshalling.Utf16)] public static partial int AppendMenuW(nint menu, uint flags, nint id, string? text);
+    [LibraryImport(User)] public static partial int TrackPopupMenuEx(nint menu, uint flags, int x, int y, nint h, nint area);
+    [LibraryImport(User)] public static partial int DestroyMenu(nint menu);
+    [LibraryImport(User)] public static partial int GetCursorPos(Spot* p);
 
     [LibraryImport(Kernel, SetLastError = true)] public static partial nint OpenProcess(int access, [MarshalAs(UnmanagedType.Bool)] bool inherit, int pid);
     [LibraryImport(Kernel)] [return: MarshalAs(UnmanagedType.Bool)] public static partial bool GetProcessTimes(nint p, out long created, out long ended, out long kernel, out long user);

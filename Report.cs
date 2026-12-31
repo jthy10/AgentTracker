@@ -2,12 +2,13 @@ using System.Text;
 
 namespace AgentTracker;
 
-/// <summary>Developer check: everything the tracker sees, and how good its time estimates have been.</summary>
+/// <summary>Developer check: everything the tracker sees, and how good its time estimates have been. Safe to put in a public issue unless asked for the text.</summary>
 public static class Report
 {
-    public static string Build(int days)
+    public static string Build(int days, bool text)
     {
         var sb = new StringBuilder();
+        sb.AppendLine($"Agent Tracker {Updater.Current}, Windows {Environment.OSVersion.Version}");
         var clock = System.Diagnostics.Stopwatch.StartNew();
         Transcript.KeepHistory = true;
         var tracker = new Tracker { Days = days };
@@ -26,17 +27,19 @@ public static class Report
         clock.Restart(); ledger.Refresh(Timeout.InfiniteTimeSpan, default);
         sb.AppendLine($"usage, next count: {clock.ElapsedMilliseconds} ms");
         sb.AppendLine($"Codex limits: as of {codexLimits?.AsOf:g}, {string.Join(", ", codexLimits?.Windows ?? [])}");
-        foreach (var s in stops) sb.AppendLine($"stopped by limit: {s}");
+        sb.AppendLine($"records skipped: {Health.Skipped}, replies with a token count: {Health.Counted}, without: {Health.Uncounted}");
+        foreach (var s in stops) sb.AppendLine($"stopped by limit: {(text ? s : $"{s.Model}, {s.Mode}, at {s.At:g}, resets {s.ResetsAt:g}")}");
         var limits = new Limits();
         var l = Task.Run(() => limits.Refresh(default)).Result;
-        sb.AppendLine($"limits: {l.State}, as of {l.AsOf:g}, {string.Join(", ", l.Windows)} {limits.Problem}");
+        sb.AppendLine($"limits: {l.State}, as of {l.AsOf:g}, {string.Join(", ", l.Windows)} {(text ? limits.Problem : Log.Clean(limits.Problem ?? ""))}");
+        int number = 0;
         foreach (var c in chats)
         {
-            sb.AppendLine($"\n# {c.Provider}: {c.Title} [{c.Project}] {c.Model}, context {c.Context:N0}, {c.State}, last {c.LastActivity:g}");
+            sb.AppendLine($"\n# {c.Provider}: {(text ? $"{c.Title} [{c.Project}]" : $"chat {++number}")} {c.Model}, context {c.Context:N0}, {c.State}, last {c.LastActivity:g}");
             foreach (var p in c.Prompts.Take(3))
             {
-                sb.AppendLine($"  > {p.Text[..Math.Min(70, p.Text.Length)]}\n    {p.State} {p.Percent:0}% eta={p.Eta:hh\\:mm\\:ss} worked={p.Worked:hh\\:mm\\:ss} {p.Used} from {p.Start:g} | {p.Activity}");
-                foreach (var s in p.Steps) sb.AppendLine($"      [{s.Status}] {s.Text} {s.Worked:hh\\:mm\\:ss} {s.Used.Fresh:N0} tokens");
+                sb.AppendLine($"  > {(text ? p.Text[..Math.Min(70, p.Text.Length)] : "prompt")}\n    {p.State} {p.Percent:0}% eta={p.Eta:hh\\:mm\\:ss} worked={p.Worked:hh\\:mm\\:ss} {p.Used} from {p.Start:g}{(text ? " | " + p.Activity : "")}");
+                foreach (var s in p.Steps) sb.AppendLine($"      [{s.Status}] {(text ? s.Text : "step")} {s.Worked:hh\\:mm\\:ss} {s.Used.Fresh:N0} tokens");
             }
         }
 

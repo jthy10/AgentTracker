@@ -32,6 +32,7 @@ public sealed class UsageLedger
     private DateTime _summed;
     private long _good;   // length of the part of the log that is known to be whole
     private bool _marksChanged;
+    private bool _loaded = true;   // false while a count exists that couldn't be read, and so must not be written over
 
     /// <summary>What went wrong with saving, or null.</summary>
     public string? Problem { get; private set; }
@@ -42,15 +43,16 @@ public sealed class UsageLedger
     {
         if (folder is null) return;
         (_log, _marks, _save) = (Path.Combine(folder, "usage.log"), Path.Combine(folder, "usage.json"), save);
-        Load();
+        _loaded = Load();
     }
 
     /// <summary>
     /// Reads what is new in every chat on this PC. The first time that is everything, so it stops after a while and
-    /// returns null; the next call goes on from there.
+    /// returns null; the next call goes on from there. Throws while the saved count can't be read.
     /// </summary>
     public IReadOnlyList<ProviderUsage>? Refresh(TimeSpan most, CancellationToken stop)
     {
+        if (!_loaded && !(_loaded = Load())) throw new IOException(Problem);
         var clock = System.Diagnostics.Stopwatch.StartNew();
         if (_waiting.Count == 0) Look();
         while (_waiting.TryPeek(out var next))
@@ -61,8 +63,8 @@ public sealed class UsageLedger
             bool more = false;
             try
             {
-                if (r.Provider == Provider.Claude) r.Tail.Poll(Calls.ClaudeWanted, o => Add(r.Provider, Calls.Claude(o)), null, part);
-                else r.Tail.Poll(CodexCalls.Wanted, o => Add(r.Provider, r.Codex.Read(o)), () => r.Codex.Exact = false, part);
+                if (r.Provider == Provider.Claude) r.Tail.Poll(Calls.ClaudeWanted, o => { var c = Calls.Claude(o); if (!Calls.MadeUp(o)) Health.Reply(c != null); Add(r.Provider, c); }, null, part);
+                else r.Tail.Poll(CodexCalls.Wanted, o => { var c = r.Codex.Read(o); if (Calls.Str(o, "type") == "token_usage_record") Health.Reply(c != null); Add(r.Provider, c); }, () => r.Codex.Exact = false, part);
                 more = r.Tail.More;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ZstdSharp.ZstdException) { }
@@ -152,8 +154,10 @@ public sealed class UsageLedger
     /// <summary>Gives back the room the tables grew beyond what they hold.</summary>
     public void Trim() { _entries.TrimExcess(); _known.TrimExcess(); _unsaved.TrimExcess(); _waiting.TrimExcess(); }
 
-    private void Load()
+    /// <summary>Reads the saved count. False when there is one that can't be read right now, for example because a backup has it open.</summary>
+    private bool Load()
     {
+        _entries.Clear(); _known.Clear(); _models.Clear(); _good = 0;
         try
         {
             using var r = new BinaryReader(new FileStream(_log!, FileMode.Open, FileAccess.Read, FileShare.Read, 16 * 1024));
@@ -168,21 +172,40 @@ public sealed class UsageLedger
                 }
             }
             catch (Exception e) when (e is EndOfStreamException or ArgumentException or FormatException) { }   // cut off while being written
-            // Without the count itself, the marks would make everything before them go missing.
+            Problem = null;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return true; }   // the first time
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Problem = "Couldn't read the lifetime count. Trying again.";
+            Log.Error("Reading usage.log", e);
+            return false;
+        }
+        try
+        {
+            // Without the count itself, the marks would make everything before them go missing. Without the marks, every chat is just read again.
             foreach (var (k, v) in JsonSerializer.Deserialize(File.ReadAllText(_marks!), Json.Default.DictionaryStringMark) ?? []) _known[k] = v;
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
+        return true;
     }
 
     /// <summary>Writes down what isn't saved yet.</summary>
     public void Save()
     {
-        if (!_save) return;
+        if (!_save || !_loaded) return;
         try
         {
             if (_unsaved.Count > 0)
             {
+                // A few bytes past the good part are a line that was cut off. More than that is a damaged log, so it is kept aside.
+                if (File.Exists(_log) && new FileInfo(_log!).Length - _good > 4096)
+                {
+                    File.Copy(_log!, $"{_log}.damaged-{DateTime.Now:yyyyMMdd-HHmmss}", true);
+                    Log.Say("Part of usage.log was damaged; a copy was kept");
+                }
                 using var f = new FileStream(_log!, FileMode.OpenOrCreate, FileAccess.Write);
+                if (f.Length < _good) { _good = 0; _unsaved.UnionWith(_entries.Keys); }   // it was deleted or cut meanwhile: write it all again
                 f.SetLength(_good);
                 f.Seek(0, SeekOrigin.End);
                 using var w = new BinaryWriter(f);
@@ -202,8 +225,7 @@ public sealed class UsageLedger
             {
                 // Written after the count, so a crash in between only means reading a little twice.
                 var marks = _readers.ToDictionary(r => r.Key, r => new Mark(r.Value.Tail.Offset, r.Value.Codex.Model, r.Value.Codex.Exact));
-                File.WriteAllText(_marks + ".new", JsonSerializer.Serialize(marks, Json.Default.DictionaryStringMark));
-                File.Move(_marks + ".new", _marks!, true);
+                Files.Save(_marks!, JsonSerializer.Serialize(marks, Json.Default.DictionaryStringMark));
                 _marksChanged = false;
             }
             Problem = null;

@@ -44,7 +44,7 @@ public sealed class SessionStarter
     // A session with some use but no readable reset time counts as running: better to miss a start than to repeat it.
     private static bool Running(LimitsView v, DateTime now) => Session(v) is { } s && (s.ResetsAt is { } at ? at > now : s.Percent > 0);
 
-    private static bool OtherLimitReached(LimitsView v) => v.Windows.Any(w => w.Label != Limits.SessionLabel && w.Percent >= 98);
+    private static bool OtherLimitReached(LimitsView v) => v.Windows.Any(w => w.Label != Limits.SessionLabel && w.Percent >= 98 && w.AppliesTo("claude-haiku"));
 
     /// <summary>What to do now, given the latest limits reading.</summary>
     public StarterMove Next(LimitsView v, DateTime now)
@@ -84,12 +84,12 @@ public sealed class SessionStarter
     /// <summary>A few words beside the switch.</summary>
     public string Describe(LimitsView v, DateTime now) =>
         !_s.Enabled || v.State != LimitState.Ok ? ""
-        : OtherLimitReached(v) ? "paused, weekly limit reached"
+        : OtherLimitReached(v) ? "weekly limit full"
         : Session(v)?.ResetsAt is { } at && at > now ? "next at " + at.ToLocalTime().ToString("t") : "";
 
     private bool Save()
     {
-        try { File.WriteAllText(_file, JsonSerializer.Serialize(_s, Json.Default.SessionSaved)); return true; }
+        try { Files.Save(_file, JsonSerializer.Serialize(_s, Json.Default.SessionSaved)); return true; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
@@ -97,7 +97,7 @@ public sealed class SessionStarter
     {
         if (ClaudeCli.Find() is not { } exe) return "Claude Code wasn't found.";
         // Claude Code would bill the key instead of using the plan.
-        if (Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY") is { Length: > 0 }) return "ANTHROPIC_API_KEY is set, so the message would be billed to that key.";
+        if (ClaudeCli.BilledBy() is { } key) return $"{key} is set, so the message would be billed to an API account.";
         try
         {
             // The smallest message there is: cheapest model, no tools, no project files, nothing saved. About 1,000 tokens.

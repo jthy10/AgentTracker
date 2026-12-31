@@ -29,6 +29,11 @@ public sealed class AppSettings
 
     public bool Flash { get => _s.Flash; set => Change(_s with { Flash = value }); }
     public bool Sound { get => _s.Sound; set => Change(_s with { Sound = value }); }
+    public bool Notify { get => _s.Notify; set => Change(_s with { Notify = value }); }
+    /// <summary>Closing the window only hides it while something is set to happen by itself.</summary>
+    public bool Tray { get => _s.Tray; set => Change(_s with { Tray = value }); }
+    /// <summary>The person has been told where the window went.</summary>
+    public bool TrayTold { get => _s.TrayTold; set => Change(_s with { TrayTold = value }); }
     public bool CheckUpdates { get => _s.CheckUpdates; set => Change(_s with { CheckUpdates = value }); }
     public int Days { get => _s.Days; set => Change(_s with { Days = value }); }
     /// <summary>Claude and Codex each get a tab, instead of one shared list.</summary>
@@ -61,7 +66,7 @@ public sealed class AppSettings
         if (s == _s) return;
         _s = s;
         if (_file is null) return;
-        try { File.WriteAllText(_file, JsonSerializer.Serialize(s, Json.Default.SettingsSaved)); Problem = ""; }
+        try { Files.Save(_file, JsonSerializer.Serialize(s, Json.Default.SettingsSaved)); Problem = ""; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Problem = "Couldn't save this setting."; }
     }
 }

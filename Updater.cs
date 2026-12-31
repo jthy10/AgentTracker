@@ -72,14 +72,18 @@ public sealed class Updater
     public static void Restart(string exe) =>
         Process.Start(new ProcessStartInfo(exe, ["--updated", Environment.ProcessId.ToString()]) { UseShellExecute = false })?.Dispose();
 
-    /// <summary>Runs first in the new program: waits for the old one to close, then removes its file.</summary>
-    public static void Finish(string exe, int? oldId)
+    /// <summary>Runs first in the new program: waits for the old one to close.</summary>
+    public static void Finish(int? oldId)
     {
         if (oldId is { } id)
             try { using var p = Process.GetProcessById(id); p.WaitForExit(20000); }
             catch (Exception e) when (e is ArgumentException or InvalidOperationException) { }
-        for (int i = 0; i < 10 && File.Exists(Old(exe)); i++)
-            try { File.Delete(Old(exe)); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { if (oldId is null) return; Thread.Sleep(200); }
+    }
+
+    /// <summary>Removes the program from before the update. Only called once the new one has run for a while, so a broken release leaves a way back.</summary>
+    public static void CleanUp(string exe)
+    {
+        try { File.Delete(Old(exe)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 }

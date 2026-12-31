@@ -86,11 +86,15 @@ public sealed partial class MainWindow : IActions
                         shown = seen;
                         lastChange = DateTime.UtcNow;
                         _stops = seen.Stops;
+                        _resume.Remember(seen.Stops, tracker.Unread, DateTime.UtcNow);
                         Post(() => { Seen(seen); Alert(seen.Chats); });
                     }
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                { shown = null; Post(() => { _notes.Summary = "Can't read the chats right now, retrying"; Redraw(); }); }
+                { CantRead(); }
+                catch (Exception e) when (e is not OperationCanceledException) { Log.Error("Reading the chats", e); CantRead(); }
+
+                void CantRead() { shown = null; Post(() => { _notes.Summary = "Can't read chats, retrying"; Redraw(); }); }
 
                 bool quiet = DateTime.UtcNow - lastChange > TimeSpan.FromSeconds(30);
                 try
@@ -101,15 +105,21 @@ public sealed partial class MainWindow : IActions
                         // The very first count reads every chat there is, in slices so the list above stays current.
                         if (ledger.Refresh(TimeSpan.FromMilliseconds(700), _stop.Token) is not { } used) continue;
                         nextCount = DateTime.UtcNow.AddSeconds(quiet ? 60 : 10);
-                        if (used != counted || problem != ledger.Problem)
-                        {
-                            (counted, problem) = (used, ledger.Problem);
-                            var said = problem;
-                            Post(() => { (_view.Used, _notes.Usage) = (used, said); Redraw(); });
-                        }
+                        counted = Tell(used, counted);
                     }
                 }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { nextCount = DateTime.UtcNow.AddSeconds(5); }   // a folder went away meanwhile; look again
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { nextCount = DateTime.UtcNow.AddSeconds(5); Tell(counted, counted); }   // a folder went away meanwhile, or the count can't be read; look again
+                catch (Exception e) when (e is not OperationCanceledException) { nextCount = DateTime.UtcNow.AddMinutes(1); Log.Error("Counting tokens", e); }
+
+                IReadOnlyList<ProviderUsage>? Tell(IReadOnlyList<ProviderUsage>? used, IReadOnlyList<ProviderUsage>? before)
+                {
+                    var said = ledger?.Problem ?? Health.Warning;
+                    if (used == before && said == problem) return used;
+                    problem = said;
+                    Post(() => { (_view.Used, _notes.Usage) = (used, said); Redraw(); });
+                    return used;
+                }
+
                 asked?.TrySetResult();
                 asked = null;
 
@@ -157,41 +167,59 @@ public sealed partial class MainWindow : IActions
         Redraw();
     }
 
+    private string? _limitsProblem;
+
+    /// <summary>Keeps the limits, resumes and session starts going, whatever goes wrong in one round.</summary>
     private async Task FollowLimits()
     {
-        try
+        while (!_stop.IsCancellationRequested)
         {
-            while (true)
+            try { await LimitsRound(); }
+            catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return; }
+            catch (Exception e)
             {
-                var asked = _limitsAsked;
-                _limitsAsked = null;
-                var limits = await Task.Run(() => _limits.Refresh(_stop.Token), _stop.Token);
-                _view.ClaudeLimits = limits;
-                if (asked != null || limits.State != LimitState.Unavailable) _notes.LimitFailed = limits.State == LimitState.Unavailable ? limits.AsOf : null;
-                asked?.TrySetResult();
-                if (limits.State != LimitState.SignInNeeded) _notes.Limit = null;
-                if (_shot is null)
-                {
-                    var move = _starter.Next(limits, DateTime.UtcNow);
-                    if (move == StarterMove.Start) await Launching(() => _starter.Start(_stop.Token));
-                    if (move != StarterMove.Wait) _limits.AskSoon();   // to see the limits as they are now
-                }
+                Log.Error("Checking limits", e);
+                _limitsProblem = "Something went wrong while checking your limits. Trying again shortly.";
                 ShowProblems();
-                if (_shot is null && _resume.Due(_stops, DateTime.UtcNow) is { } due)
-                {
-                    if (AutoResume.HasRoom(limits, due))
-                    {
-                        await Launching(() => _resume.Resume(due, _stop.Token));
-                        await Task.Delay(15000, _stop.Token);   // one at a time, so several chats don't all start at once
-                    }
-                    else if (limits.State == LimitState.SignInNeeded) { _notes.Resume = "Sign in above so your chats can continue."; Redraw(); }
-                    else if (!(limits.AsOf > due.ResetsAt)) { _limits.AskSoon(); if (await _askLimits.WaitAsync(25000, _stop.Token)) continue; }
-                }
-                if (_resume.Problem != null) ShowProblems();
-                await _askLimits.WaitAsync(5000, _stop.Token);
+                try { await Task.Delay(30000, _stop.Token); } catch (OperationCanceledException) { return; }
             }
         }
-        catch (OperationCanceledException) { }
+    }
+
+    private async Task LimitsRound()
+    {
+        var asked = _limitsAsked;
+        _limitsAsked = null;
+        try
+        {
+            var limits = await Task.Run(() => _limits.Refresh(_stop.Token), _stop.Token);
+            _view.ClaudeLimits = limits;
+            if (asked != null || limits.State != LimitState.Unavailable) _notes.LimitFailed = limits.State == LimitState.Unavailable ? limits.AsOf : null;
+            asked?.TrySetResult();
+            _limitsProblem = null;
+            if (limits.State != LimitState.SignInNeeded) _notes.Limit = null;
+            if (_shot is null)
+            {
+                var move = _starter.Next(limits, DateTime.UtcNow);
+                if (move == StarterMove.Start) await Launching(() => _starter.Start(_stop.Token));
+                if (move != StarterMove.Wait) _limits.AskSoon();   // to see the limits as they are now
+            }
+            ShowProblems();
+            if (_shot is null && _resume.Due(_stops, DateTime.UtcNow) is { } due)
+            {
+                var reset = _resume.ResetsAt(due);
+                if (_resume.Ready(limits, due, DateTime.UtcNow))
+                {
+                    await Launching(() => _resume.Resume(due, _stop.Token));
+                    await Task.Delay(15000, _stop.Token);   // one at a time, so several chats don't all start at once
+                }
+                else if (limits.State == LimitState.SignInNeeded) { _notes.Resume = "Sign in above so your chats can continue."; Redraw(); }
+                else if (!(limits.AsOf > reset)) { _limits.AskSoon(); if (await _askLimits.WaitAsync(25000, _stop.Token)) return; }
+            }
+            if (_resume.Problem != null) ShowProblems();
+            await _askLimits.WaitAsync(5000, _stop.Token);
+        }
+        finally { asked?.TrySetResult(); }   // the refresh button must not wait forever
     }
 
     /// <summary>Marks the moments when closing would cut off a chat that is just being started.</summary>
@@ -207,6 +235,7 @@ public sealed partial class MainWindow : IActions
         if (_shot != null) return;
         try
         {
+            _ = Task.Delay(30000, _stop.Token).ContinueWith(_ => { if (Environment.ProcessPath is { } exe) Updater.CleanUp(exe); }, TaskContinuationOptions.OnlyOnRanToCompletion);
             while (true)
             {
                 if (_settings.CheckUpdates && !_notes.UpdateBusy) await CheckForUpdate(false);
@@ -243,7 +272,7 @@ public sealed partial class MainWindow : IActions
             while (_launching) await Task.Delay(200, _stop.Token);
             SavePlace();   // the new window opens where this one is
             Updater.Restart(exe);
-            Close();
+            Exit();
         }
         catch (Exception x) when (x is IOException or UnauthorizedAccessException or OperationCanceledException or System.ComponentModel.Win32Exception)
         {
@@ -258,7 +287,7 @@ public sealed partial class MainWindow : IActions
 
     private void ShowProblems()
     {
-        _notes.Resume = string.Join("\n", new[] { _resume.Problem, _starter.Problem }.Where(p => p != null));
+        _notes.Resume = string.Join("\n", new[] { _limitsProblem, _resume.Problem, _starter.Problem }.Where(p => p != null));
         _notes.Session = _starter.Describe(_view.ClaudeLimits, DateTime.UtcNow);
         Redraw();
     }
@@ -324,13 +353,26 @@ public sealed partial class MainWindow : IActions
     /// <summary>Gets the person's attention when a chat stops working, if they asked for that.</summary>
     private void Alert(IReadOnlyList<ChatView> chats)
     {
-        var stopped = chats.Any(c => c.State is RunState.Done or RunState.NeedsYou or RunState.Limited
-            && _before.TryGetValue(c.Id, out var was) && was == RunState.Working);
+        var stopped = chats.Where(c => c.State is RunState.Done or RunState.NeedsYou or RunState.Limited
+            && _before.TryGetValue(c.Id, out var was) && was == RunState.Working).ToList();
         _before.Clear();
         foreach (var c in chats) _before[c.Id] = c.State;
-        if (!stopped || _shot != null) return;
+        if (stopped.Count == 0 || _shot != null) return;
+        if (_settings.Notify)
+        {
+            var c = stopped[0];
+            Notify(c.Title, c.State switch { RunState.NeedsYou => "Needs you", RunState.Limited => "Hit a usage limit", _ => "Finished" }
+                + (stopped.Count > 1 ? $". {stopped.Count - 1} more stopped too." : ""));
+        }
         if (_settings.Sound) Native.MessageBeep(0x40);
         if (_settings.Flash && Native.GetForegroundWindow() != _window) Native.FlashWindow(_window, 1);
+    }
+
+    /// <summary>Closes once the chat that is being started no longer needs this app.</summary>
+    private async void CloseSoon()
+    {
+        while (_launching) await Task.Delay(200);
+        Exit();
     }
 
     public async void ToggleSettings()
@@ -362,19 +404,25 @@ public sealed partial class MainWindow : IActions
         Redraw();
     }
 
-    public async void LogOut(Provider who)
+    /// <summary>Asks first; <see cref="ConfirmLogOut"/> does it.</summary>
+    public void LogOut(Provider who)
     {
         if (_demo) return;
-        bool claude = who == Provider.Claude, asked = claude ? _notes.ClaudeAsks : _notes.CodexAsks;
+        bool claude = who == Provider.Claude;
         CancelLogOut();   // only one question at a time
-        if (!asked)
-        {
-            if (claude) _notes.ClaudeAsks = true; else _notes.CodexAsks = true;
-            _notes.Account = claude ? "Log out of Claude Code on this PC? Chats running in a terminal or editor may stop until you sign in again."
-                : "Log out of Codex on this PC? Its app, editor extension and terminal share this sign-in, so running chats may stop.";
-            Redraw();
-            return;
-        }
+        if (claude) _notes.ClaudeAsks = true; else _notes.CodexAsks = true;
+        _notes.Account = claude ? "Log out of Claude Code on this PC? Chats running in a terminal or editor may stop until you sign in again."
+            : "Log out of Codex on this PC? Its app, editor extension and terminal share this sign-in, so running chats may stop.";
+        Redraw();
+        // Someone using the keyboard goes on from the question, on the safe answer.
+        if (_view.Focus == "out" + who && _view.Hits.Find(h => h.Id == "cancel" + who) is { } cancel) FocusOn(cancel);
+    }
+
+    public async void ConfirmLogOut(Provider who)
+    {
+        bool claude = who == Provider.Claude;
+        if (_demo || !(claude ? _notes.ClaudeAsks : _notes.CodexAsks)) return;
+        CancelLogOut();
         if (claude && _launching) { _notes.Account = "A chat is just being started. Try again in a moment."; Redraw(); return; }
         if (claude) _notes.ClaudeBusy = true; else _notes.CodexBusy = true;
         _notes.Account = "Logging out…";

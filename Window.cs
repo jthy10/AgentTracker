@@ -7,7 +7,7 @@ namespace AgentTracker;
 /// <summary>The window itself, straight on Windows: messages, mouse, keyboard, scrolling and painting.</summary>
 public sealed unsafe partial class MainWindow
 {
-    private const uint WmApp = 0x8000, WmBringForward = 0x8001;
+    private const uint WmApp = 0x8000, WmBringForward = 0x8001, WmTray = 0x8002;
     private const nint LightTimer = 1, FadeTimer = 2;
 
     private static MainWindow? _self;
@@ -15,7 +15,7 @@ public sealed unsafe partial class MainWindow
     private nint _window, _tips;
     private Canvas _canvas = new(1);
     private int _scroll, _dragFrom = -1, _dragScroll;
-    private bool _tracking, _breathing, _fading, _closed;
+    private bool _tracking, _breathing, _fading, _closed, _hidden, _quit, _closingSoon;
     private string? _pressed, _tipFor;
     private int _uiThread;
 
@@ -67,6 +67,8 @@ public sealed unsafe partial class MainWindow
         var margins = new Box(0, 0, 0, 1);   // keeps the shadow and the round corners of a normal window
         Native.DwmExtendFrameIntoClientArea(_window, &margins);
         Native.SetWindowPos(_window, _view.Pinned ? -1 : 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0020 | (_view.Pinned ? 0u : 0x0004));
+        _taskbarMade = Native.RegisterWindowMessageW("TaskbarCreated");
+        ShowIcon();
         Start();
         Redraw();
         Native.ShowWindow(_window, 5);
@@ -119,11 +121,14 @@ public sealed unsafe partial class MainWindow
         }
         else Native.GetWindowRect(_window, &r);
         double s = Native.GetDpiForSystem() / 96.0;
-        try { File.WriteAllText(PlaceFile, JsonSerializer.Serialize(new(r.Left / s, r.Top / s, r.Width / s, r.Height / s, _view.Pinned), Json.Default.WindowSaved)); }
+        try { Files.Save(PlaceFile, JsonSerializer.Serialize(new(r.Left / s, r.Top / s, r.Width / s, r.Height / s, _view.Pinned), Json.Default.WindowSaved)); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     public void Close() => Native.PostMessageW(_window, 0x10, 0, 0);
+
+    /// <summary>Closes for good, also when closing would otherwise only hide the window.</summary>
+    private void Exit() { _quit = true; Close(); }
     public void Minimize() => Native.ShowWindow(_window, 6);
     public void TogglePin()
     {
@@ -148,7 +153,7 @@ public sealed unsafe partial class MainWindow
     /// <summary>Lays the window out again and marks only what looks different for painting.</summary>
     public void Redraw()
     {
-        if (_window == 0 || _closed || Native.IsIconic(_window) != 0) return;
+        if (_window == 0 || _closed || _hidden || Native.IsIconic(_window) != 0) return;
         Box client;
         Native.GetClientRect(_window, &client);
         if (client.Empty) return;
@@ -189,7 +194,7 @@ public sealed unsafe partial class MainWindow
     {
         int cloaked = 0;
         Native.DwmGetWindowAttribute(_window, 14, &cloaked, 4);
-        if (cloaked != 0 || Native.IsIconic(_window) != 0) return;   // on another desktop, or minimized
+        if (_hidden || cloaked != 0 || Native.IsIconic(_window) != 0) return;   // on another desktop, or minimized
         foreach (var i in _view.Scroll)
             if (i.Shape == Shape.Light) { var r = i.Area.Move(0, -_scroll).Cut(_view.Viewport); if (!r.Empty) Native.InvalidateRect(_window, &r, 0); }
     }
@@ -390,8 +395,11 @@ public sealed unsafe partial class MainWindow
                 while (_work.TryDequeue(out var work)) work();
                 return 0;
             case WmBringForward:
-                if (Native.IsIconic(h) != 0) Native.ShowWindow(h, 9);
-                Native.SetForegroundWindow(h);
+                Reappear();
+                return 0;
+            case WmTray:
+                if ((int)l is 0x202 or 0x405) Reappear();   // a click on the icon or on a notification
+                else if ((int)l == 0x205) IconMenu();
                 return 0;
             case 0x0F: Paint(); return 0;
             case 0x14: return 1;                                    // everything is painted at once, so there is nothing to erase
@@ -403,7 +411,7 @@ public sealed unsafe partial class MainWindow
             {
                 var m = (Native.MinMax*)l;
                 float s = _window == 0 ? Native.GetDpiForSystem() / 96f : _canvas.Scale;
-                m->MinTrack = new() { X = (int)(380 * s), Y = (int)(260 * s) };
+                m->MinTrack = new() { X = (int)(380 * s), Y = (int)(420 * s) };
                 return 0;
             }
             case 0x83 when w != 0:                                  // no frame of its own; a maximized window sticks out past the screen, though
@@ -445,7 +453,7 @@ public sealed unsafe partial class MainWindow
             case 0x20 when (l & 0xFFFF) == 1:
                 Native.SetCursor(Native.LoadCursorW(0, _view.Hot != null && _view.Hits.Exists(i => i.Id == _view.Hot && i.Enabled) ? 32649 : 32512));
                 return 1;
-            case 0x100: return Key((int)w) ? 0 : null;
+            case 0x100: return (int)w is 0x0D or 0x20 && (l & 1 << 30) != 0 || Key((int)w) ? 0 : null;   // a key held down presses a button only once
             case 0x3D when (int)l == -25: return Accessible.Answer(this, h, w, l);
             case 0x1A:
             {
@@ -457,14 +465,24 @@ public sealed unsafe partial class MainWindow
             }
             case 0x16 when w != 0: SavePlace(); _stop.Cancel(); _wake.Set(); _follower?.Join(3000); return 0;   // Windows is shutting down
             case 0x10:
+                if (!_quit && _settings.Tray && (_view.Resume || _view.Session) && _icon) { Hide(); return 0; }
+                if (_launching)
+                {
+                    // Closing now would cut off a chat that is just being started.
+                    if (!_closingSoon) { _closingSoon = true; Hide(false); CloseSoon(); }
+                    return 0;
+                }
                 _stop.Cancel();
                 _wake.Set();
                 SavePlace();
                 _closed = true;
+                RemoveIcon();
                 Native.DestroyWindow(h);
                 return 0;
             case 0x02: Native.PostQuitMessage(0); return 0;
-            default: return null;
+            default:
+                if (id == _taskbarMade && id != 0) ShowIcon();   // Explorer was restarted
+                return null;
         }
     }
 

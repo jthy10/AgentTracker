@@ -4,7 +4,12 @@ using System.Text.RegularExpressions;
 
 namespace AgentTracker;
 
-public sealed record LimitView(string Label, double Percent, DateTime? ResetsAt);
+/// <param name="Model">The kind of model this limit is for, such as Opus, or null when it is for all of them.</param>
+public sealed record LimitView(string Label, double Percent, DateTime? ResetsAt, string? Model = null)
+{
+    /// <summary>Whether this limit can stop a chat with this model. When in doubt, it can.</summary>
+    public bool AppliesTo(string? model) => Model is null || model is null || model.Contains(Model.Split(' ')[0], StringComparison.OrdinalIgnoreCase);
+}
 public enum LimitState { Checking, Ok, SignInNeeded, Unavailable }
 public sealed record LimitsView(LimitState State, DateTime? AsOf, IReadOnlyList<LimitView> Windows);
 
@@ -87,7 +92,7 @@ public sealed partial class Limits
             var lines = Printed().Matches(text)
                 .Select(m => new LimitView(Label(m.Groups["l"].Value.Trim()),
                     double.Parse(m.Groups["p"].Value, System.Globalization.CultureInfo.InvariantCulture),
-                    ResetTime(m.Groups["r"].Value, m.Groups["z"].Value, DateTime.UtcNow))).ToList();
+                    ResetTime(m.Groups["r"].Value, m.Groups["z"].Value, DateTime.UtcNow), OnlyFor(m.Groups["l"].Value))).ToList();
             if (lines.Count > 0) { _printed = new(LimitState.Ok, DateTime.UtcNow, lines); return LimitState.Ok; }
 
             // Signed out, the report still succeeds but leaves the limits out.
@@ -111,6 +116,11 @@ public sealed partial class Limits
 
     [GeneratedRegex(@"^\W*(?<l>[^:\n]+):\s*(?<p>\d+(\.\d+)?)% used(?:.*?resets (?<r>[^(\n]+?)\s*(?:\((?<z>[^)\n]+)\))?\s*$)?", RegexOptions.Multiline)]
     private static partial Regex Printed();
+
+    /// <summary>"Current week (Sonnet only)" is for Sonnet; "Current week (all models)" is for every model.</summary>
+    public static string? OnlyFor(string printed) =>
+        Bracketed().Match(printed) is { Success: true } m && !m.Groups[1].Value.StartsWith("all", StringComparison.OrdinalIgnoreCase) ? m.Groups[1].Value : null;
+    [GeneratedRegex(@"\((.+?)(?: only)?\)")] private static partial Regex Bracketed();
 
     private static string Label(string printed) => printed switch
     {
@@ -192,14 +202,16 @@ public sealed partial class Limits
                 DateTime? resets = l.TryGetProperty("resets_at", out var r) && r.ValueKind == JsonValueKind.String
                     && r.TryGetDateTimeOffset(out var at) ? at.UtcDateTime : null;
                 var kind = l.GetProperty("kind").GetString() ?? "";
-                found.Add(new(kind switch { "session" => SessionLabel, "weekly_all" => "Weekly limit",
+                var model = l.TryGetProperty("scope", out var scope) && scope.ValueKind == JsonValueKind.Object && scope.TryGetProperty("model", out var of)
+                    ? Calls.Str(of, "display_name") is { Length: > 0 } called ? called : null : null;
+                found.Add(new(kind switch { "weekly_scoped" when model != null => $"Weekly {model}", "session" => SessionLabel, "weekly_all" => "Weekly limit",
                     _ => char.ToUpper(kind.FirstOrDefault('?')) + kind[Math.Min(1, kind.Length)..].Replace('_', ' ') },
-                    l.GetProperty("percent").GetDouble(), resets));
+                    l.GetProperty("percent").GetDouble(), resets, model));
             }
             return new(LimitState.Ok, asOf, found);
         }
         catch (Exception e) when (e is IOException or JsonException or KeyNotFoundException or InvalidOperationException
-            or UnauthorizedAccessException or FormatException) { return null; }
+            or UnauthorizedAccessException or FormatException or ArgumentOutOfRangeException) { return null; }
     }
 
     /// <summary>Opens the official sign-in in its own window; the person completes it there. Null when it can't be opened.</summary>

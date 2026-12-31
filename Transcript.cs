@@ -50,6 +50,8 @@ public partial class Transcript(string path)
 
     // Stretches of time in which the agent was working. A null end is a turn still in flight.
     protected readonly List<(DateTime Start, DateTime? End)> Turns = [];
+    // Stretches of time in which it waited for the person. A null end is a wait still going on.
+    private readonly List<(DateTime Start, DateTime? End)> _waits = [];
     private List<Step> _carried = [];   // the plan from the previous prompt, in case the next one keeps using it
     /// <summary>When a usage limit cut the chat off, and when it said the limit resets. Null once the chat moves on.</summary>
     public (DateTime At, DateTime ResetsAt)? Limit { get; protected set; }
@@ -106,7 +108,7 @@ public partial class Transcript(string path)
 
     protected void Reset()
     {
-        Prompts.Clear(); Turns.Clear(); _calls.Clear(); _subagents.Clear(); _lively.Clear(); _carried = [];
+        Prompts.Clear(); Turns.Clear(); _waits.Clear(); _calls.Clear(); _subagents.Clear(); _lively.Clear(); _carried = [];
         _nextSubagentScan = default;
         Title = Activity = Model = Cwd = Mode = Home = null; Limit = null; Context = 0; AskingUser = false; LastActivity = default;
     }
@@ -126,7 +128,10 @@ public partial class Transcript(string path)
     /// <summary>Counts the replies of chats that work for this one. They may start with a copy of this chat's own.</summary>
     public void CountHelpers(IEnumerable<Transcript> helpers)
     {
-        _helpers = [.. helpers.SelectMany(h => h._calls).Where(c => !_calls.ContainsKey(c.Key)).DistinctBy(c => c.Key).Select(c => c.Value)];
+        List<(DateTime, Tokens)> now = [.. helpers.SelectMany(h => h._calls).Where(c => !_calls.ContainsKey(c.Key)).DistinctBy(c => c.Key).Select(c => c.Value)];
+        // Only a real change may count as one, or the app would never come to rest.
+        if (now.SequenceEqual(_helpers)) return;
+        _helpers = now;
         Version++;
     }
 
@@ -160,7 +165,7 @@ public partial class Transcript(string path)
 
         if (type == "assistant" && Flag(o, "isApiErrorMessage")) { ApiError(o, ts); return; }
         if (type == "system") { if (Str(o, "subtype") == "stop_hook_summary") EndTurn(ts); }
-        else if (o.TryGetProperty("message", out var m) && m.TryGetProperty("content", out var c))
+        else if (o.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.Object && m.TryGetProperty("content", out var c))
         {
             if (type == "user") UserRow(o, c, ts);
             else AssistantRow(m, c, ts);
@@ -170,7 +175,7 @@ public partial class Transcript(string path)
     private void ApiError(JsonElement o, DateTime ts)
     {
         EndTurn(ts);
-        var text = o.TryGetProperty("message", out var m) && m.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.Array
+        var text = o.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.Object && m.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.Array
             ? string.Concat(c.EnumerateArray().Select(b => Str(b, "text"))) : "";
         // Only limits that come back by themselves; spending caps and credits need the person.
         if (Str(o, "error") != "rate_limit" || !HitLimitText().IsMatch(text)) return;
@@ -192,7 +197,7 @@ public partial class Transcript(string path)
                 else if (Str(b, "type") == "image") text += "[image] ";
             }
 
-        if (toolResult) { AskingUser = false; return; }
+        if (toolResult) { Ask(false, ts); return; }
         if (text.StartsWith("[Request interrupted"))
         {
             EndTurn(ts);
@@ -211,7 +216,7 @@ public partial class Transcript(string path)
             text = Clean(text);
             if (Prompts.Count > 0 && Prompts[^1].Steps.Count > 0) _carried = Prompts[^1].Steps;
             Prompts.Add(new Prompt { Id = Str(o, "uuid") ?? ts.Ticks.ToString(), Text = text, Start = ts });
-            AskingUser = false;
+            Ask(false, ts);
         }
         else if (kind is null) return;   // injected context, not the start of a turn
 
@@ -257,7 +262,7 @@ public partial class Transcript(string path)
             p.Wrapped = true; p.WrappedAt = ts;
             return;
         }
-        AskingUser = name == "AskUserQuestion";
+        Ask(name == "AskUserQuestion", ts);
         Activity = Describe(name, input);
     }
 
@@ -292,11 +297,14 @@ public partial class Transcript(string path)
     /// <summary>Replaces the whole plan, keeping the times of the steps that stay.</summary>
     protected static void SetPlan(Prompt p, IEnumerable<(string Text, string? Status)> plan, DateTime ts)
     {
-        var old = p.Steps;
+        List<Step> old = [.. p.Steps];
         p.Steps = [];
         foreach (var (text, status) in plan)
         {
-            var s = old.Find(x => x.Text == text) ?? new Step { Text = text };
+            // Taken out once matched, because two steps can have the same words.
+            var at = old.FindIndex(x => x.Text == text);
+            var s = at < 0 ? new Step { Text = text } : old[at];
+            if (at >= 0) old.RemoveAt(at);
             p.Steps.Add(s);
             switch (status)
             {
@@ -322,6 +330,7 @@ public partial class Transcript(string path)
 
     protected void EndTurn(DateTime ts)
     {
+        Wait(false, ts);
         if (TurnOpen) Turns[^1] = (Turns[^1].Start, ts);
         Activity = null;
     }
@@ -329,7 +338,19 @@ public partial class Transcript(string path)
     /// <summary>The process is gone or idle although the transcript shows no end: it stopped at its last record.</summary>
     public void CloseStale() { EndTurn(LastActivity); Version++; }
 
-    /// <summary>Time the agent actually worked between two moments, leaving out the idle gaps between turns.</summary>
+    protected void Ask(bool on, DateTime ts) { AskingUser = on; Wait(on, ts); }
+
+    /// <summary>Told by the live status, because a transcript doesn't say when the agent waits for an approval.</summary>
+    public void Approval(bool waiting, DateTime now) { if (waiting || !AskingUser) Wait(waiting, now); }
+
+    private void Wait(bool on, DateTime ts)
+    {
+        bool open = _waits.Count > 0 && _waits[^1].End is null;
+        if (on && !open) _waits.Add((_waits.Count > 0 && _waits[^1].End > ts ? _waits[^1].End!.Value : ts, null));
+        else if (!on && open) _waits[^1] = (_waits[^1].Start, ts > _waits[^1].Start ? ts : _waits[^1].Start);
+    }
+
+    /// <summary>Time the agent actually worked between two moments, leaving out the gaps between turns and the waits for the person.</summary>
     public TimeSpan Worked(DateTime from, DateTime to)
     {
         var sum = TimeSpan.Zero;
@@ -337,7 +358,14 @@ public partial class Transcript(string path)
         {
             var s = a > from ? a : from;
             var e = b is { } x && x < to ? x : to;
-            if (e > s) sum += e - s;
+            if (e <= s) continue;
+            sum += e - s;
+            foreach (var (c, d) in _waits)
+            {
+                var from2 = c > s ? c : s;
+                var to2 = d is { } y && y < e ? y : e;
+                if (to2 > from2) sum -= to2 - from2;
+            }
         }
         return sum;
     }

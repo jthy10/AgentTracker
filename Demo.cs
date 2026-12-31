@@ -25,6 +25,15 @@ public static class Demo
             var now = DateTime.Now;
             return new(
             [
+                new("2", "Slow search page", "docs-site", "claude-sonnet-5-6", 61_000, RunState.NeedsYou, now,
+                [
+                    new("2a", "Search takes four seconds on mobile, find out why and fix it", RunState.NeedsYou, 50, null, S(171),
+                        new(38_000, 9_500, 610_000), now.AddMinutes(-6), "Asking you a question",
+                    [
+                        Done("Profile a search on a slow phone", 96, 26),
+                        new("Choose how to split the index", StepStatus.Active, S(75), new(12_000, 3_000, 240_000), 0.5)
+                    ])
+                ]),
                 new("1", "Checkout rewrite", "storefront", "claude-opus-5-6", 124_000, RunState.Working, now,
                 [
                     new("1a", "Move checkout to the new payments API and keep saved cards working", RunState.Working, 57, S(400), S(552),
@@ -45,15 +54,6 @@ public static class Demo
                         Next("Check it against last month")
                     ])
                 ], Provider.Codex),
-                new("2", "Slow search page", "docs-site", "claude-sonnet-5-6", 61_000, RunState.NeedsYou, now,
-                [
-                    new("2a", "Search takes four seconds on mobile, find out why and fix it", RunState.NeedsYou, 50, null, S(171),
-                        new(38_000, 9_500, 610_000), now.AddMinutes(-6), "Asking you a question",
-                    [
-                        Done("Profile a search on a slow phone", 96, 26),
-                        new("Choose how to split the index", StepStatus.Active, S(75), new(12_000, 3_000, 240_000), 0.5)
-                    ])
-                ]),
                 new("3", "Release 2.4", "storefront", "claude-opus-5-6", 88_000, RunState.Done, now.AddHours(-1),
                 [
                     new("3a", "Write the 2.4 changelog and tag the release", RunState.Done, 100, null, S(208), new(44_000, 12_000, 900_000), now.AddHours(-1), null,

@@ -15,7 +15,7 @@ public sealed record Snapshot(IReadOnlyList<ChatView> Chats, IReadOnlyList<Limit
 public sealed class Tracker(AutoResume? resume = null)
 {
     private const int MaxChats = 20, MaxPrompts = 12;
-    // Chats a limit stopped may wait for days, so files are always looked at this far back, even when fewer are listed.
+    // Files are always looked at this far back, even when fewer are listed. Chats that wait longer for a limit are remembered by name.
     private const int LeastDays = 2;
 
     /// <summary>How many days of finished chats to list.</summary>
@@ -30,6 +30,8 @@ public sealed class Tracker(AutoResume? resume = null)
     private sealed record Live(string? Name, string? Status);
 
     public IEnumerable<Transcript> Transcripts => _open.Values;
+    /// <summary>Chats whose files couldn't be read so far.</summary>
+    public IEnumerable<string> Unread => _open.Values.Where(t => t.LastActivity == default).Select(t => t.SessionId);
 
     // The last answer, handed out again for as long as nothing has changed.
     private Snapshot? _last;
@@ -68,6 +70,7 @@ public sealed class Tracker(AutoResume? resume = null)
                 // The status file and the transcript are written separately, so give them a moment to agree.
                 : status?.Status is null or "idle" && DateTime.UtcNow - t.LastActivity > TimeSpan.FromSeconds(5)))
                 t.CloseStale();
+            if (t.TurnOpen && t.Provider == Provider.Claude) t.Approval(status?.Status is not (null or "busy" or "idle"), now);
             Busy |= t.TurnOpen;
             limited |= t.Limit != null;
             stamp.Add(t.Path); stamp.Add(t.Version); stamp.Add(status);
@@ -85,17 +88,19 @@ public sealed class Tracker(AutoResume? resume = null)
         List<ChatView> chats = [.. _open.Values.Where(t => t.Prompts.Count > 0 && t is not CodexTranscript { Parent: not null })
             .Select(t => Known(t, live.GetValueOrDefault(t.SessionId)))
             .Where(c => c.State is not (RunState.Done or RunState.Stopped) || c.LastActivity.ToUniversalTime() > DateTime.UtcNow.AddDays(-Days))
-            .OrderBy(Rank).ThenByDescending(Latest)
+            .OrderBy(c => Rank(c.State)).ThenByDescending(Latest)
             .GroupBy(c => c.Provider).SelectMany(g => g.Take(MaxChats))
-            .OrderBy(Rank).ThenByDescending(Latest)];
+            .OrderBy(c => Rank(c.State)).ThenByDescending(Latest)];
 
         // Only Claude Code can continue a chat by itself.
         var stops = _open.Values.Where(t => t.Provider == Provider.Claude && t.Prompts.Count > 0).Select(t => Stop(t, live.GetValueOrDefault(t.SessionId))).OfType<LimitStop>().ToList();
         return _last = new(chats, stops, codex.Select(t => t.Limits).OfType<LimitsView>().MaxBy(l => l.AsOf));
 
-        static int Rank(ChatView c) => c.State switch { RunState.Working => 0, RunState.NeedsYou => 1, RunState.Limited => 2, _ => 3 };
         static DateTime Latest(ChatView c) => c.Prompts[0].State == RunState.Working ? c.Prompts[0].Start : c.LastActivity;
     }
+
+    /// <summary>The order chats are listed in: first those that can't go on without the person.</summary>
+    internal static int Rank(RunState s) => s switch { RunState.NeedsYou => 0, RunState.Working => 1, RunState.Limited => 2, _ => 3 };
 
     /// <summary>The view of a chat, worked out again only if the chat has changed or its clock is running.</summary>
     private ChatView Known(Transcript t, Live? live)
@@ -118,7 +123,7 @@ public sealed class Tracker(AutoResume? resume = null)
             foreach (var f in new DirectoryInfo(dir).EnumerateFiles("*.jsonl"))
             {
                 var id = Path.GetFileNameWithoutExtension(f.Name);
-                if (f.LastWriteTimeUtc > cutoff || live.GetValueOrDefault(id)?.Status == "busy")
+                if (f.LastWriteTimeUtc > cutoff || live.GetValueOrDefault(id)?.Status == "busy" || resume?.IsPending(id) == true)
                     _open.TryAdd(f.FullName, new Transcript(f.FullName));
                 else if (_open.GetValueOrDefault(f.FullName)?.Limit is null) _open.Remove(f.FullName);
             }

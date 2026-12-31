@@ -17,10 +17,13 @@ It is one native program of about 5 MB that draws its own window, uses around 10
 To build it yourself you need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and the
 [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022) with "Desktop development with C++":
 
+Run this in **Developer PowerShell for VS**. In a plain PowerShell the build can stop with `'vswhere.exe' is not recognized`;
+adding `C:\Program Files (x86)\Microsoft Visual Studio\Installer` to `PATH` fixes that.
+
 ```powershell
 git clone https://github.com/jthy10/AgentTracker.git
 cd AgentTracker
-dotnet publish -c Release -o app
+dotnet publish AgentTracker.csproj -c Release -o app
 .\app\AgentTracker.exe
 ```
 
@@ -30,13 +33,14 @@ dotnet publish -c Release -o app
 |---|---|
 | **Complete** | Finished sub-tasks, plus an estimated share of the one running. |
 | **Time left** | A guess from the pace of this prompt so far. Expect it to be off by 2x fairly often. |
-| **Worked** | Time the agent was active, without the gaps between turns. |
+| **Worked** | Time the agent was active, without the gaps between turns or the time it waited for your answer. Waits for an approval are left out only while Agent Tracker is open to see them. |
 | **Tokens** | New input plus output, subagents included. Cached input is shown separately because it is much larger and much cheaper. |
 | **In context** | How much the model had in view on its latest reply. |
 | **Limits** | Your 5-hour and weekly plan limits, checked every five minutes while a chat is working and every fifteen otherwise. |
 
 Sub-tasks come from the task list that Claude Code keeps in the Claude desktop app, and from Codex's own plans. A prompt without one still
 shows its time and tokens. Chats from the last 48 hours are listed; you can change that in the settings.
+Chats that need you come first.
 
 The refresh button at the top, next to the gear, reads your chats, token counts and Claude limits right away. It is blue while it
 works, usually a few seconds. Codex limits still change only with Codex's next reply.
@@ -78,7 +82,11 @@ resets. It is off until you turn it on, and Agent Tracker has to stay open with 
 - If the chat is still open in the Claude app, Claude Code continues in a **copy** and leaves the original as it was.
   Don't continue the original too, or both will work on the same files.
 - The three minutes let Claude Code's own auto-continue go first. A chat that has already moved on is left alone.
-- Each stop is resumed once, a chat at most three times a day, and never more than six hours after the reset.
+- Each stop is resumed once, a chat at most three times a day, and never more than six hours after the limit that holds it
+  up has reset. If your weekly limit is full too, the chat waits for that one, also when you restart Agent Tracker meanwhile.
+- Limits for other models don't hold a chat up. A start that failed is tried up to three times; one that may have worked is
+  not repeated.
+- It doesn't run while an API key is set for Claude Code (such as `ANTHROPIC_API_KEY`), because that would be billed.
 - It keeps the chat's permission mode, except that "bypass permissions" becomes "auto". In "manual" it will wait for you
   at the first approval.
 - The folder must be one you have trusted in Claude Code.
@@ -94,6 +102,7 @@ It is off until you turn it on, and Agent Tracker has to stay open with the PC a
 - The message goes to Haiku through `claude -p` with no tools and no project files, and isn't saved as a chat. It uses
   about 1,000 tokens, up to five times a day, and counts toward your weekly limit.
 - It is sent only after a fresh check shows no session running. After a failure it waits 30 minutes.
+- It doesn't run while an API key is set for Claude Code, because the message would be billed.
 - It pauses when a weekly limit is nearly used up (98%), so it doesn't spend usage credits.
 - It gives you earlier resets, not a bigger weekly limit.
 
@@ -102,8 +111,11 @@ It is off until you turn it on, and Agent Tracker has to stay open with the PC a
 The gear at the top opens the settings; the gear or Esc closes them.
 
 - **Claude and Codex chats:** in one list, or in separate tabs.
-- **Window:** keep it on top, or open it when you sign in to Windows.
-- **Alerts:** flash the taskbar button or play a sound when a chat finishes, needs you or hits a limit. Both start off.
+- **Window:** keep it on top, or open it when you sign in to Windows. While chats continue or sessions start by themselves,
+  closing the window only hides it and the app goes on from its icon near the clock. Right-click the icon to exit, or turn
+  this off to make closing always exit.
+- **Alerts:** show a notification that names the chat, flash the taskbar button or play a sound when a chat finishes, needs
+  you or hits a limit. All start off.
 - **Finished chats:** list the last 24 hours, 2 days or 7 days.
 - **Updates:** turn the automatic check off. The button at the bottom still works.
 - **Accounts:** sign in to Claude or Codex, or switch accounts. The buttons open the official sign-in (`claude auth login`
@@ -123,7 +135,9 @@ It never changes them itself and never reads your login token. **Log out** asks 
 download updates, and carry nothing about you or your chats. The limits check,
 auto-resume and session starter run the official `claude` program, which contacts Anthropic as usual.
 
-These files are not a documented format, so a Claude Code update may break something. Please open an issue if it does.
+These files are not a documented format, so a Claude Code update may break something. The token usage panel says so when chats can't be read as
+expected. Please open an issue if that happens, with the report from `AgentTracker.exe --report report.txt` and `errors.log` from
+the program's folder if there is one. Neither holds text from your chats, chat titles or paths.
 
 ## Development
 
@@ -143,11 +157,24 @@ These files are not a documented format, so a Claude Code update may break somet
 | `Updater.cs` | Finds and installs new releases |
 | `ClaudeCli.cs` | Finds and runs the official `claude` program |
 | `CodexCli.cs` | The same for the official `codex` program |
-| `ViewModels.cs`, `MainWindow.xaml` | The window |
+| `Log.cs` | The error log, and noticing when the chat files have changed |
+| `Web.cs` | Downloads over HTTPS |
+| `Json.cs` | The formats of this app's own small files |
+| `MainWindow.cs` | What the window does, and the work that runs beside it |
+| `Window.cs`, `Tray.cs` | The window and the icon near the clock, straight on Windows |
+| `View.cs`, `Canvas.cs`, `Words.cs` | Layout, drawing, and how numbers and times are written |
+| `Accessible.cs` | What screen readers see |
+| `Native.cs` | The parts of Windows that are called directly |
+| `Program.cs`, `Report.cs`, `Demo.cs` | The start, the developer report and made-up chats for screenshots |
+| `tests/` | Tests; run them with `dotnet test tests` |
 
-`AgentTracker.exe --report out.txt [days]` writes everything the tracker sees, and how accurate past estimates were.
-`AgentTracker.exe --shot out.png --demo` renders the window with made-up chats; add `--settings` or `--usage` for
+`AgentTracker.exe --report out.txt [days]` writes what the tracker sees, and how accurate past estimates were.
+It leaves out titles, prompts and paths; add `--with-text` to include them, for your own eyes only.
+`AgentTracker.exe --shot out.bmp --demo` renders the window with made-up chats; add `--settings` or `--usage` for
 those panels, `--separate` for tabs and `--codex` for the Codex tab.
+
+To release, raise `<Version>` in `AgentTracker.csproj`, commit, and push a matching tag such as `v1.8.0`. GitHub tests and builds
+that commit and drafts the release; publishing the draft offers it to everyone.
 
 [ZstdSharp](https://github.com/oleg-st/ZstdSharp) (MIT) reads the chats that Codex has compressed.
 

@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>AgentTracker</AssemblyName>
-    <Version>1.7.0</Version>
+    <Version>1.8.0</Version>
     <RootNamespace>AgentTracker</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -15,7 +15,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PublishAot>true</PublishAot>
     <OptimizationPreference>Size</OptimizationPreference>
-    <StackTraceSupport>false</StackTraceSupport>
+    <StackTraceSupport>true</StackTraceSupport>
     <EventSourceSupport>false</EventSourceSupport>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
@@ -26,6 +26,9 @@
     <RuntimeHostConfigurationOption Include="System.Globalization.UseNls" Value="true" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The tests are a project of their own. -->
+    <Compile Remove="tests/**" />
+    <InternalsVisibleTo Include="AgentTracker.Tests" />
     <PackageReference Include="ZstdSharp.Port" Version="0.8.7" />
     <!-- Keeps the folder it was built in out of the program. -->
     <LinkerArg Include="/PDBALTPATH:AgentTracker.pdb" />

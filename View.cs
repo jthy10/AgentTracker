@@ -19,7 +19,7 @@ public sealed class Notes
 public interface IActions
 {
     void ToggleUsage(); void Refresh(); void ToggleSettings(); void TogglePin(); void Minimize(); void Close();
-    void PickTab(Provider p); void SignIn(Provider p); void LogOut(Provider p); void CancelLogOut();
+    void PickTab(Provider p); void SignIn(Provider p); void LogOut(Provider p); void ConfirmLogOut(Provider p); void CancelLogOut();
     void SetResume(bool on); void SetSession(bool on); void SetSeparate(bool on); void Update(); void Redraw();
 }
 
@@ -499,7 +499,7 @@ public sealed class View(IActions act, AppSettings settings, Notes notes)
         Text("Token usage", x, y, end - x, Face.Figure, Canvas.Text);
         y += _c.Height(Face.Figure) + P(8);
         List<ProviderUsage> shown = [.. (Used ?? []).Where(u => Shows(u.Provider))];
-        var note = Used is null ? "Reading every chat on this PC. The first time can take a minute." : shown.Count == 0 ? "No token use found yet." : notes.Usage ?? "";
+        var note = notes.Usage ?? (Used is null ? "Reading every chat on this PC. The first time can take a minute." : shown.Count == 0 ? "No token use found yet." : "");
         if (note != "") y = Wrapped(note, x, y, end - x, Face.Small, Canvas.Muted) + P(8);
         foreach (var u in shown) y = Card(u, y) + P(8);
         return Wrapped("Counts the chats found on this PC, and keeps them after a chat is deleted. Cached input is context the model re-read, which is much larger and much cheaper.",
@@ -550,9 +550,12 @@ public sealed class View(IActions act, AppSettings settings, Notes notes)
         Heading("Window");
         One("top", "Keep on top of other windows", Pinned, act.TogglePin);
         One("startup", "Open when I sign in to Windows", settings.Startup, () => { settings.Startup = !settings.Startup; act.Redraw(); });
+        One("tray", "Keep going near the clock when closed", settings.Tray, () => { settings.Tray = !settings.Tray; act.Redraw(); },
+            "Only while chats continue or sessions start by themselves; otherwise closing the window closes the app. To close it completely, right-click its icon near the clock.");
         Heading("Claude and Codex chats");
         Choice([("together", "In one list", !settings.Separate, () => act.SetSeparate(false)), ("tabs", "In separate tabs", settings.Separate, () => act.SetSeparate(true))]);
         Heading("When a chat finishes, needs you or hits a limit");
+        One("notify", "Show a notification that names the chat", settings.Notify, () => { settings.Notify = !settings.Notify; act.Redraw(); });
         One("flash", "Flash the taskbar button", settings.Flash, () => { settings.Flash = !settings.Flash; act.Redraw(); });
         One("sound", "Play a sound", settings.Sound, () => { settings.Sound = !settings.Sound; act.Redraw(); });
         Heading("Show finished chats from the last");
@@ -587,8 +590,9 @@ public sealed class View(IActions act, AppSettings settings, Notes notes)
         {
             int at = Button("in" + p, x, y, $"Sign in to {p}", () => act.SignIn(p), least: 124,
                 tip: $"Opens the official {p} sign-in in your browser. Also use this to switch accounts.") + P(8);
-            if (canLogOut) at = Button("out" + p, at, y, asks ? "Yes, log out" : "Log out", () => act.LogOut(p), !busy) + P(8);
-            if (asks) at = Button("cancel" + p, at, y, "Cancel", act.CancelLogOut) + P(8);
+            // Cancel takes the place of the first button, so a double click can never confirm.
+            if (asks) at = Button("yes" + p, Button("cancel" + p, at, y, "Cancel", act.CancelLogOut) + P(8), y, "Yes, log out", () => act.ConfirmLogOut(p), !busy) + P(8);
+            else if (canLogOut) at = Button("out" + p, at, y, "Log out", () => act.LogOut(p), !busy) + P(8);
             Text(state, at + P(2), y + P(5), end - at, Face.Small, Canvas.Muted);
             y += SwitchHeight;
         }

@@ -34,6 +34,13 @@ public static class ClaudeCli
         catch (System.ComponentModel.Win32Exception) { return null; }
     }
 
+    /// <summary>
+    /// The setting that would make Claude Code bill an API account instead of using the plan, or null. Nothing is started
+    /// unattended while one is set.
+    /// </summary>
+    public static string? BilledBy() => new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX" }
+        .FirstOrDefault(v => Environment.GetEnvironmentVariable(v) is { Length: > 0 } and not "0");
+
     public static string? Find()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -47,7 +54,7 @@ public static class ClaudeCli
         var opts = new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 2, IgnoreInaccessible = true };
         return new[] { Path.Combine(roaming, "Claude", "claude-code") }
             .Concat(Directory.Exists(Path.Combine(local, "Claude-Data"))
-                ? Directory.EnumerateDirectories(Path.Combine(local, "Claude-Data")).Select(d => Path.Combine(d, "claude-code")) : [])
+                ? Directory.EnumerateDirectories(Path.Combine(local, "Claude-Data"), "*", new EnumerationOptions { IgnoreInaccessible = true }).Select(d => Path.Combine(d, "claude-code")) : [])
             .Where(Directory.Exists).SelectMany(d => Directory.EnumerateFiles(d, "claude.exe", opts))
             .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
     }
