@@ -46,6 +46,30 @@ public class OtherTests
         Assert.Equal(StarterMove.Start, s.Next(Weekly(10) with { AsOf = now.AddMinutes(31) }, now.AddMinutes(31)));
     }
 
+    [Theory]
+    [InlineData("null", "", true)]
+    [InlineData("""{"utilization":0,"resets_at":null}""", """{"kind":"session","percent":0,"resets_at":null},""", false)]
+    [InlineData("""{"utilization":0,"resets_at":null}""", "", false)]
+    public void APlanWithoutA5HourLimitStartsNoSessions(string fiveHour, string session, bool none)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse($$$$"""
+            {"cachedUsageUtilization":{"fetchedAtMs":1798769226729,"utilization":{"five_hour":{{{{fiveHour}}}},
+            "limits":[{{{{session}}}}{"kind":"weekly_all","percent":8,"resets_at":"2027-01-06T06:00:00+00:00"}]}}}
+            """);
+        var read = Limits.FromCache(doc.RootElement)!;
+        Assert.Equal(none, read.NoSession);
+        var s = new SessionStarter(Path.Combine(Folder(), "session.json"), _ => Task.FromResult<string?>(null)) { Enabled = true };
+        Assert.Equal(none ? StarterMove.Wait : StarterMove.Start, s.Next(read, read.AsOf!.Value));
+    }
+
+    [Fact]
+    public void KnowsFromThePrintedReportThatThereIsNo5HourLimit()
+    {
+        LimitView week = new("Weekly limit", 8, null), session = new(Limits.SessionLabel, 0, null);
+        Assert.True(Limits.FromReport(DateTime.UtcNow, [week]).NoSession);
+        Assert.False(Limits.FromReport(DateTime.UtcNow, [session, week]).NoSession);
+    }
+
     [Fact]
     public void NothingStartsOnAnApiKey()
     {

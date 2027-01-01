@@ -36,7 +36,7 @@ dotnet publish AgentTracker.csproj -c Release -o app
 | **Worked** | Time the agent was active, without the gaps between turns or the time it waited for your answer. Waits for an approval are left out only while Agent Tracker is open to see them. |
 | **Tokens** | New input plus output, subagents included. Cached input is shown separately because it is much larger and much cheaper. |
 | **In context** | How much the model had in view on its latest reply. |
-| **Limits** | Your 5-hour and weekly plan limits, checked every five minutes while a chat is working and every fifteen otherwise. |
+| **Limits** | Your plan limits (5-hour and weekly, or only weekly if your plan has no 5-hour one), checked every five minutes while a chat is working and every fifteen otherwise. |
 
 Sub-tasks come from the task list that Claude Code keeps in the Claude desktop app, and from Codex's own plans. A prompt without one still
 shows its time and tokens. Chats from the last 48 hours are listed; you can change that in the settings.
@@ -105,6 +105,7 @@ It is off until you turn it on, and Agent Tracker has to stay open with the PC a
 - It doesn't run while an API key is set for Claude Code, because the message would be billed.
 - It pauses when a weekly limit is nearly used up (98%), so it doesn't spend usage credits.
 - It gives you earlier resets, not a bigger weekly limit.
+- Some plans have weekly limits only. On those the switch is hidden and nothing is sent.
 
 ## Settings
 

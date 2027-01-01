@@ -50,6 +50,7 @@ public sealed class SessionStarter
     public StarterMove Next(LimitsView v, DateTime now)
     {
         if (!_s.Enabled || v.State != LimitState.Ok || v.Windows.Count == 0 && v.AsOf is null) return StarterMove.Wait;
+        if (v.NoSession) { Problem = null; return StarterMove.Wait; }
         if (Running(v, now)) { if (_s.Ok) Problem = null; return StarterMove.Wait; }
         var since = now - _s.LastTry;
         if (since < (_s.Ok ? AfterStart : AfterFailure))
@@ -83,7 +84,7 @@ public sealed class SessionStarter
 
     /// <summary>A few words beside the switch.</summary>
     public string Describe(LimitsView v, DateTime now) =>
-        !_s.Enabled || v.State != LimitState.Ok ? ""
+        !_s.Enabled || v.State != LimitState.Ok || v.NoSession ? ""
         : OtherLimitReached(v) ? "weekly limit full"
         : Session(v)?.ResetsAt is { } at && at > now ? "next at " + at.ToLocalTime().ToString("t") : "";
 

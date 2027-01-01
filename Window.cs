@@ -465,7 +465,7 @@ public sealed unsafe partial class MainWindow
             }
             case 0x16 when w != 0: SavePlace(); _stop.Cancel(); _wake.Set(); _follower?.Join(3000); return 0;   // Windows is shutting down
             case 0x10:
-                if (!_quit && _settings.Tray && (_view.Resume || _view.Session) && _icon) { Hide(); return 0; }
+                if (!_quit && _settings.Tray && (_view.Resume || _view.Session && !_view.ClaudeLimits.NoSession) && _icon) { Hide(); return 0; }
                 if (_launching)
                 {
                     // Closing now would cut off a chat that is just being started.

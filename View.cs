@@ -226,10 +226,13 @@ public sealed class View(IActions act, AppSettings settings, Notes notes)
             Switch("resume", Role.Switch, left - P(9), y, "Continue Claude chats when limits reset", Resume, () => act.SetResume(!Resume),
                 "Chats cut off by a usage limit continue in the background about three minutes after it resets. Keep this app open.");
             y += SwitchHeight;
-            int end = Switch("session", Role.Switch, left - P(9), y, "Start a new 5-hour Claude session after each reset", Session, () => act.SetSession(!Session),
-                "Sends one tiny message (about 1,000 tokens) whenever no session is running, so the next reset comes sooner. Keep this app open.");
-            Text(notes.Session, end + P(2), y + P(5), left + inner - end - P(2), Face.Small, Canvas.Muted);
-            y += SwitchHeight;
+            if (!ClaudeLimits.NoSession)
+            {
+                int end = Switch("session", Role.Switch, left - P(9), y, "Start a new 5-hour Claude session after each reset", Session, () => act.SetSession(!Session),
+                    "Sends one tiny message (about 1,000 tokens) whenever no session is running, so the next reset comes sooner. Keep this app open.");
+                Text(notes.Session, end + P(2), y + P(5), left + inner - end - P(2), Face.Small, Canvas.Muted);
+                y += SwitchHeight;
+            }
             if (notes.Resume != "") y = Wrapped(notes.Resume, left, y + P(2), inner, Face.Small, Canvas.NeedsYou);
         }
         return y + P(12);

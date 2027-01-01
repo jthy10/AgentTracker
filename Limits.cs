@@ -11,7 +11,8 @@ public sealed record LimitView(string Label, double Percent, DateTime? ResetsAt,
     public bool AppliesTo(string? model) => Model is null || model is null || model.Contains(Model.Split(' ')[0], StringComparison.OrdinalIgnoreCase);
 }
 public enum LimitState { Checking, Ok, SignInNeeded, Unavailable }
-public sealed record LimitsView(LimitState State, DateTime? AsOf, IReadOnlyList<LimitView> Windows);
+/// <param name="NoSession">The plan has weekly limits but no 5-hour one, so there are no 5-hour sessions to start.</param>
+public sealed record LimitsView(LimitState State, DateTime? AsOf, IReadOnlyList<LimitView> Windows, bool NoSession = false);
 
 /// <summary>
 /// Plan limits (5-hour, weekly). The official claude program is asked for its own usage report every few
@@ -93,7 +94,7 @@ public sealed partial class Limits
                 .Select(m => new LimitView(Label(m.Groups["l"].Value.Trim()),
                     double.Parse(m.Groups["p"].Value, System.Globalization.CultureInfo.InvariantCulture),
                     ResetTime(m.Groups["r"].Value, m.Groups["z"].Value, DateTime.UtcNow), OnlyFor(m.Groups["l"].Value))).ToList();
-            if (lines.Count > 0) { _printed = new(LimitState.Ok, DateTime.UtcNow, lines); return LimitState.Ok; }
+            if (lines.Count > 0) { _printed = FromReport(DateTime.UtcNow, lines); return LimitState.Ok; }
 
             // Signed out, the report still succeeds but leaves the limits out.
             Problem = $"no limits in the report from {exe}";
@@ -116,6 +117,10 @@ public sealed partial class Limits
 
     [GeneratedRegex(@"^\W*(?<l>[^:\n]+):\s*(?<p>\d+(\.\d+)?)% used(?:.*?resets (?<r>[^(\n]+?)\s*(?:\((?<z>[^)\n]+)\))?\s*$)?", RegexOptions.Multiline)]
     private static partial Regex Printed();
+
+    /// <summary>The printed report leaves out a limit the plan doesn't have.</summary>
+    public static LimitsView FromReport(DateTime at, IReadOnlyList<LimitView> lines) =>
+        new(LimitState.Ok, at, lines, lines.Any(l => l.Label == "Weekly limit") && lines.All(l => l.Label != SessionLabel));
 
     /// <summary>"Current week (Sonnet only)" is for Sonnet; "Current week (all models)" is for every model.</summary>
     public static string? OnlyFor(string printed) =>
@@ -194,24 +199,34 @@ public sealed partial class Limits
         {
             using var fs = new FileStream(StateFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var doc = JsonDocument.Parse(fs);
-            if (!doc.RootElement.TryGetProperty("cachedUsageUtilization", out var c)) return null;
-            var asOf = DateTimeOffset.FromUnixTimeMilliseconds(c.GetProperty("fetchedAtMs").GetInt64()).UtcDateTime;
-            var found = new List<LimitView>();
-            foreach (var l in c.GetProperty("utilization").GetProperty("limits").EnumerateArray())
-            {
-                DateTime? resets = l.TryGetProperty("resets_at", out var r) && r.ValueKind == JsonValueKind.String
-                    && r.TryGetDateTimeOffset(out var at) ? at.UtcDateTime : null;
-                var kind = l.GetProperty("kind").GetString() ?? "";
-                var model = l.TryGetProperty("scope", out var scope) && scope.ValueKind == JsonValueKind.Object && scope.TryGetProperty("model", out var of)
-                    ? Calls.Str(of, "display_name") is { Length: > 0 } called ? called : null : null;
-                found.Add(new(kind switch { "weekly_scoped" when model != null => $"Weekly {model}", "session" => SessionLabel, "weekly_all" => "Weekly limit",
-                    _ => char.ToUpper(kind.FirstOrDefault('?')) + kind[Math.Min(1, kind.Length)..].Replace('_', ' ') },
-                    l.GetProperty("percent").GetDouble(), resets, model));
-            }
-            return new(LimitState.Ok, asOf, found);
+            return FromCache(doc.RootElement);
         }
         catch (Exception e) when (e is IOException or JsonException or KeyNotFoundException or InvalidOperationException
             or UnauthorizedAccessException or FormatException or ArgumentOutOfRangeException) { return null; }
+    }
+
+    /// <summary>The limits in the copy Claude Code keeps of its usage report, or null when there is none.</summary>
+    public static LimitsView? FromCache(JsonElement root)
+    {
+        if (!root.TryGetProperty("cachedUsageUtilization", out var c)) return null;
+        var asOf = DateTimeOffset.FromUnixTimeMilliseconds(c.GetProperty("fetchedAtMs").GetInt64()).UtcDateTime;
+        var found = new List<LimitView>();
+        var use = c.GetProperty("utilization");
+        foreach (var l in use.GetProperty("limits").EnumerateArray())
+        {
+            DateTime? resets = l.TryGetProperty("resets_at", out var r) && r.ValueKind == JsonValueKind.String
+                && r.TryGetDateTimeOffset(out var at) ? at.UtcDateTime : null;
+            var kind = l.GetProperty("kind").GetString() ?? "";
+            var model = l.TryGetProperty("scope", out var scope) && scope.ValueKind == JsonValueKind.Object && scope.TryGetProperty("model", out var of)
+                ? Calls.Str(of, "display_name") is { Length: > 0 } called ? called : null : null;
+            found.Add(new(kind switch { "weekly_scoped" when model != null => $"Weekly {model}", "session" => SessionLabel, "weekly_all" => "Weekly limit",
+                _ => char.ToUpper(kind.FirstOrDefault('?')) + kind[Math.Min(1, kind.Length)..].Replace('_', ' ') },
+                l.GetProperty("percent").GetDouble(), resets, model));
+        }
+        // Only a plan without the limit says so outright: between sessions the others still list it, at 0%.
+        var none = use.TryGetProperty("five_hour", out var five) && five.ValueKind == JsonValueKind.Null
+            && found.Any(w => w.Label == "Weekly limit") && found.All(w => w.Label != SessionLabel);
+        return new(LimitState.Ok, asOf, found, none);
     }
 
     /// <summary>Opens the official sign-in in its own window; the person completes it there. Null when it can't be opened.</summary>
